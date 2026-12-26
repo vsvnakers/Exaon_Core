@@ -28,17 +28,31 @@ public:
     uint32_t trap_tval  = 0;
   };
 
-  uint32_t pc       = MEM_BASE;
-  uint32_t regs[32] = {};
-  uint32_t mstatus  = 0x00001800u;
-  uint32_t mie      = 0u;
-  uint32_t mtvec    = 0u;
-  uint32_t mscratch = 0u;
-  uint32_t mepc     = 0u;
-  uint32_t mcause   = 0u;
-  uint32_t mtval    = 0u;
-  bool     lr_valid = false;
-  uint32_t lr_addr  = 0u;
+  uint32_t pc         = MEM_BASE;
+  uint32_t regs[32]   = {};
+  uint8_t  priv       = 3; // 3=M, 1=S, 0=U
+  uint32_t mstatus    = 0x00001800u;
+  uint32_t medeleg    = 0u;
+  uint32_t mideleg    = 0u;
+  uint32_t mie        = 0u;
+  uint32_t mtvec      = 0u;
+  uint32_t mcounteren = 0u;
+  uint32_t mscratch   = 0u;
+  uint32_t mepc       = 0u;
+  uint32_t mcause     = 0u;
+  uint32_t mtval      = 0u;
+  uint32_t mip_sw     = 0u;
+  uint32_t pmpcfg0    = 0u;
+  uint32_t pmpaddr[4] = {};
+  uint32_t stvec      = 0u;
+  uint32_t scounteren = 0u;
+  uint32_t sscratch   = 0u;
+  uint32_t sepc       = 0u;
+  uint32_t scause     = 0u;
+  uint32_t stval      = 0u;
+  uint32_t satp       = 0u;
+  bool     lr_valid   = false;
+  uint32_t lr_addr    = 0u;
   std::vector<uint32_t> mem;
 
   ExnGoldenIss() : mem(MEM_WORDS, 0x00000013u) {}
@@ -58,29 +72,56 @@ public:
       if (idx < MEM_WORDS)
         mem[idx++] = static_cast<uint32_t>(std::stoul(tok, nullptr, 16));
     }
-    pc       = MEM_BASE;
+    pc         = MEM_BASE;
     for (uint32_t &r : regs)
       r = 0;
-    mstatus  = 0x00001800u;
-    mie      = 0u;
-    mtvec    = 0u;
-    mscratch = 0u;
-    mepc     = 0u;
-    mcause   = 0u;
-    mtval    = 0u;
-    lr_valid = false;
-    lr_addr  = 0u;
+    priv       = 3;
+    mstatus    = 0x00001800u;
+    medeleg    = 0u;
+    mideleg    = 0u;
+    mie        = 0u;
+    mtvec      = 0u;
+    mcounteren = 0u;
+    mscratch   = 0u;
+    mepc       = 0u;
+    mcause     = 0u;
+    mtval      = 0u;
+    mip_sw     = 0u;
+    pmpcfg0    = 0u;
+    for (uint32_t &p : pmpaddr) p = 0u;
+    stvec      = 0u;
+    scounteren = 0u;
+    sscratch   = 0u;
+    sepc       = 0u;
+    scause     = 0u;
+    stval      = 0u;
+    satp       = 0u;
+    lr_valid   = false;
+    lr_addr    = 0u;
     return true;
   }
 
   void take_irq(uint32_t cause) {
     lr_valid = false;
-    mepc     = pc & ~1u;
-    mcause   = cause;
-    mtval    = 0u;
-    uint32_t mie_bit = (mstatus >> 3) & 1u;
-    mstatus  = (mstatus & ~0x1888u) | (mie_bit << 7) | 0x1800u;
-    pc       = mtvec;
+    const uint32_t code = cause & 0xfu;
+    const bool to_s = (priv != 3) && ((mideleg >> code) & 1u);
+    if (to_s) {
+      sepc   = pc & ~1u;
+      scause = cause;
+      stval  = 0u;
+      uint32_t sie_bit = (mstatus >> 1) & 1u;
+      mstatus = (mstatus & ~0x122u) | (sie_bit << 5) | ((priv & 1u) << 8);
+      priv = 1;
+      pc = (stvec & 1u) ? ((stvec & ~3u) + (code << 2)) : (stvec & ~3u);
+    } else {
+      mepc   = pc & ~1u;
+      mcause = cause;
+      mtval  = 0u;
+      uint32_t mie_bit = (mstatus >> 3) & 1u;
+      mstatus = (mstatus & ~0x1888u) | (mie_bit << 7) | (uint32_t(priv) << 11);
+      priv = 3;
+      pc = (mtvec & 1u) ? ((mtvec & ~3u) + (code << 2)) : (mtvec & ~3u);
+    }
   }
 
   void sync_reg(uint8_t rd, uint32_t val) {
@@ -113,12 +154,24 @@ public:
       res.trap_cause = cause;
       res.trap_tval  = tval;
       lr_valid       = false;
-      mepc           = pc & ~1u;
-      mcause         = cause;
-      mtval          = tval;
-      uint32_t mie_bit = (mstatus >> 3) & 1u;
-      mstatus        = (mstatus & ~0x1888u) | (mie_bit << 7) | 0x1800u;
-      pc             = mtvec;
+      const bool to_s = (priv != 3) && (cause < 16u) && ((medeleg >> cause) & 1u);
+      if (to_s) {
+        sepc   = pc & ~1u;
+        scause = cause;
+        stval  = tval;
+        uint32_t sie_bit = (mstatus >> 1) & 1u;
+        mstatus = (mstatus & ~0x122u) | (sie_bit << 5) | ((priv & 1u) << 8);
+        priv = 1;
+        pc   = stvec & ~3u;
+      } else {
+        mepc   = pc & ~1u;
+        mcause = cause;
+        mtval  = tval;
+        uint32_t mie_bit = (mstatus >> 3) & 1u;
+        mstatus = (mstatus & ~0x1888u) | (mie_bit << 7) | (uint32_t(priv) << 11);
+        priv = 3;
+        pc   = mtvec & ~3u;
+      }
       return res;
     };
 
@@ -377,16 +430,36 @@ public:
     case 0x73: { // SYSTEM / CSR
       if (funct3 == 0u) {
         if (inst == 0x00000073u) { // ECALL
-          return trap(11u, 0u);
+          uint32_t ecause = (priv == 3) ? 11u : (priv == 1) ? 9u : 8u;
+          return trap(ecause, 0u);
         } else if (inst == 0x00100073u) { // EBREAK
           res.is_ebreak = true;
         } else if (inst == 0x30200073u) { // MRET
+          if (priv != 3) return trap(2u, raw_inst);
           lr_valid = false;
+          uint8_t mpp = static_cast<uint8_t>((mstatus >> 11) & 3u);
+          if (mpp == 2) mpp = 0;
           uint32_t mpie = (mstatus >> 7) & 1u;
-          mstatus = (mstatus & ~0x1888u) | (mpie << 3) | (1u << 7) | 0x1800u;
+          mstatus = (mstatus & ~0x1888u) | (mpie << 3) | (1u << 7);
+          if (mpp != 3) mstatus &= ~(1u << 17); // clear MPRV
+          priv = mpp;
           next_pc = mepc;
+        } else if (inst == 0x10200073u) { // SRET
+          if (priv == 0 || (priv == 1 && ((mstatus >> 22) & 1u)))
+            return trap(2u, raw_inst);
+          lr_valid = false;
+          uint8_t spp = static_cast<uint8_t>((mstatus >> 8) & 1u);
+          uint32_t spie = (mstatus >> 5) & 1u;
+          mstatus = (mstatus & ~0x122u) | (spie << 1) | (1u << 5);
+          mstatus &= ~(1u << 17);
+          priv = spp;
+          next_pc = sepc;
         } else if (inst == 0x10500073u) { // WFI
-          // NOP
+          if (priv == 0 || (priv == 1 && ((mstatus >> 21) & 1u)))
+            return trap(2u, raw_inst);
+        } else if (((inst >> 25) == 0x09u) && (rd == 0u)) { // SFENCE.VMA
+          if (priv == 0 || (priv == 1 && ((mstatus >> 20) & 1u)))
+            return trap(2u, raw_inst);
         } else {
           return trap(2u, raw_inst);
         }
@@ -398,7 +471,12 @@ public:
         bool valid = read_csr(csr_addr, csr_val);
         if (!valid || (((csr_addr >> 10) == 3u) && write_intent))
           return trap(2u, raw_inst);
-        if (csr_addr == 0x344u)
+        if (csr_addr == 0x344u || csr_addr == 0x144u ||
+            csr_addr == 0xb00u || csr_addr == 0xb80u ||
+            csr_addr == 0xb02u || csr_addr == 0xb82u ||
+            csr_addr == 0xc00u || csr_addr == 0xc80u ||
+            csr_addr == 0xc01u || csr_addr == 0xc81u ||
+            csr_addr == 0xc02u || csr_addr == 0xc82u)
           res.mmio_sync = true;
         const uint32_t src = (funct3 & 4u) ? uint32_t(rs1) : v1;
         uint32_t next_csr = csr_val;
@@ -555,33 +633,95 @@ private:
   }
 
   bool read_csr(uint32_t addr, uint32_t &out) const {
+    const uint8_t min_priv = static_cast<uint8_t>((addr >> 8) & 3u);
+    if (priv < min_priv) return false;
+    if (priv == 1 && ((mstatus >> 20) & 1u) && addr == 0x180u) return false;
+    auto cnt_ok = [&](unsigned bit) -> bool {
+      return (priv == 3) || (((mcounteren >> bit) & 1u) &&
+             ((priv == 1) || ((scounteren >> bit) & 1u)));
+    };
     switch (addr) {
+    case 0x100u: out = mstatus & 0x000c0122u; return true;
+    case 0x104u: out = mie & mideleg; return true;
+    case 0x105u: out = stvec; return true;
+    case 0x106u: out = scounteren; return true;
+    case 0x10au: out = 0u; return true;
+    case 0x140u: out = sscratch; return true;
+    case 0x141u: out = sepc; return true;
+    case 0x142u: out = scause; return true;
+    case 0x143u: out = stval; return true;
+    case 0x144u: out = mip_sw & mideleg; return true;
+    case 0x180u: out = satp; return true;
     case 0x300u: out = mstatus; return true;
-    case 0x301u: out = 0x40001105u; return true;
+    case 0x301u: out = 0x40141105u; return true;
+    case 0x302u: out = medeleg; return true;
+    case 0x303u: out = mideleg; return true;
     case 0x304u: out = mie; return true;
     case 0x305u: out = mtvec; return true;
+    case 0x306u: out = mcounteren; return true;
+    case 0x30au: case 0x310u: case 0x31au: case 0x320u: out = 0u; return true;
     case 0x340u: out = mscratch; return true;
     case 0x341u: out = mepc; return true;
     case 0x342u: out = mcause; return true;
     case 0x343u: out = mtval; return true;
-    case 0x344u: out = 0u; return true;
-    case 0xf11u:
-    case 0xf12u:
-    case 0xf13u:
-    case 0xf14u: out = 0u; return true;
-    default: out = 0u; return false;
+    case 0x344u: out = mip_sw; return true;
+    case 0x3a0u: out = pmpcfg0; return true;
+    case 0x3a1u: case 0x3a2u: case 0x3a3u: out = 0u; return true;
+    case 0x3b0u: out = pmpaddr[0]; return true;
+    case 0x3b1u: out = pmpaddr[1]; return true;
+    case 0x3b2u: out = pmpaddr[2]; return true;
+    case 0x3b3u: out = pmpaddr[3]; return true;
+    case 0xb00u: case 0xb80u: case 0xb02u: case 0xb82u: out = 0u; return true;
+    case 0xc00u: case 0xc80u: out = 0u; return cnt_ok(0);
+    case 0xc01u: case 0xc81u: out = 0u; return cnt_ok(1);
+    case 0xc02u: case 0xc82u: out = 0u; return cnt_ok(2);
+    case 0xf11u: case 0xf12u: case 0xf13u: case 0xf14u: case 0xf15u: out = 0u; return true;
+    default:
+      if ((addr >= 0x3b4u && addr <= 0x3bfu) ||
+          (addr >= 0x323u && addr <= 0x33fu) ||
+          (addr >= 0xb03u && addr <= 0xb1fu) ||
+          (addr >= 0xb83u && addr <= 0xb9fu)) {
+        out = 0u;
+        return true;
+      }
+      out = 0u;
+      return false;
     }
   }
 
   void write_csr(uint32_t addr, uint32_t val) {
     switch (addr) {
-    case 0x300u: mstatus  = (val & 0x00000088u) | 0x00001800u; break;
-    case 0x304u: mie      = val & 0x00000080u; break;
-    case 0x305u: mtvec    = val & ~3u; break;
-    case 0x340u: mscratch = val; break;
-    case 0x341u: mepc     = val & ~1u; break;
-    case 0x342u: mcause   = val; break;
-    case 0x343u: mtval    = val; break;
+    case 0x100u: mstatus    = (mstatus & ~0x000c0122u) | (val & 0x000c0122u); break;
+    case 0x104u: mie        = (mie & ~mideleg) | (val & mideleg & 0x00000aaau); break;
+    case 0x105u: stvec      = (val & ~3u) | (val & 1u); break;
+    case 0x106u: scounteren = val & 7u; break;
+    case 0x140u: sscratch   = val; break;
+    case 0x141u: sepc       = val & ~1u; break;
+    case 0x142u: scause     = val; break;
+    case 0x143u: stval      = val; break;
+    case 0x144u: if (mideleg & 2u) mip_sw = (mip_sw & ~2u) | (val & 2u); break;
+    case 0x180u: satp       = (val & 0x803fffffu); break;
+    case 0x300u: {
+      uint32_t mpp = (val >> 11) & 3u;
+      if (mpp == 2u) mpp = 0u;
+      mstatus = ((val & 0x007e19aau) & ~0x1800u) | (mpp << 11);
+      break;
+    }
+    case 0x302u: medeleg    = val & 0x0000b3ffu; break;
+    case 0x303u: mideleg    = val & 0x00000222u; break;
+    case 0x304u: mie        = val & 0x00000aaau; break;
+    case 0x305u: mtvec      = (val & ~3u) | (val & 1u); break;
+    case 0x306u: mcounteren = val & 7u; break;
+    case 0x340u: mscratch   = val; break;
+    case 0x341u: mepc       = val & ~1u; break;
+    case 0x342u: mcause     = val; break;
+    case 0x343u: mtval      = val; break;
+    case 0x344u: mip_sw     = val & 0x00000222u; break;
+    case 0x3a0u: pmpcfg0    = val; break;
+    case 0x3b0u: pmpaddr[0] = val; break;
+    case 0x3b1u: pmpaddr[1] = val; break;
+    case 0x3b2u: pmpaddr[2] = val; break;
+    case 0x3b3u: pmpaddr[3] = val; break;
     default: break;
     }
   }

@@ -86,7 +86,16 @@ module exn_core #(
 
     wire [31:0] rf_rs1, rf_rs2, ex_imm;
     wire [31:0] ex_alu, ex_result, ex_op1, ex_op2;
-    wire [31:0] csr_rdata, mepc_out, mtvec_out;
+    wire [31:0] csr_rdata, mepc_out, sepc_out, trap_target_out, trap_cause_out;
+    wire [1:0]  cur_priv;
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire [31:0] satp_out;
+    wire        mstatus_mprv, mstatus_sum, mstatus_mxr;
+    wire [1:0]  mstatus_mpp;
+    /* verilator lint_on UNUSEDSIGNAL */
+    wire        mstatus_tvm, mstatus_tw, mstatus_tsr;
+    wire [63:0] clint_mtime;
+    wire        sw_irq;
     wire [31:0] id_rs1_value, id_rs2_value;
     wire [31:0] ifu_rdata, lsu_rdata;
     wire [1:0]  ifu_resp, lsu_resp;
@@ -127,7 +136,7 @@ module exn_core #(
     wire [1:0]  arb_rresp, arb_bresp;
     wire        timer_irq, irq_pending;
     wire        ex_jump, ex_regwrite, ex_read, ex_write;
-    wire        ex_srca, ex_srcb, ex_csr, ex_mext, ex_amo, ex_mret, ex_ecall;
+    wire        ex_srca, ex_srcb, ex_csr, ex_mext, ex_amo, ex_mret, ex_sret, ex_sfence_vma, ex_wfi, ex_ecall;
     wire [2:0]  ex_size, ex_branch;
     wire [3:0]  ex_aluctrl;
     wire [1:0]  ex_mux, ex_csrop;
@@ -171,7 +180,9 @@ module exn_core #(
                 7'h0f: legal_encoding = (inst[14:12] == 3'd0) || (inst[14:12] == 3'd1);
                 7'h73: legal_encoding = (inst[14:12] == 3'd0) ?
                                         ((inst == 32'h0000_0073) || (inst == 32'h0010_0073) ||
-                                         (inst == 32'h3020_0073) || (inst == 32'h1050_0073)) :
+                                         (inst == 32'h3020_0073) || (inst == 32'h1020_0073) ||
+                                         (inst == 32'h1050_0073) ||
+                                         ((inst[31:25] == 7'b0001001) && (inst[11:7] == 5'd0))) :
                                         (inst[14:12] != 3'd4);
                 default: legal_encoding = 1'b0;
             endcase
@@ -242,6 +253,7 @@ module exn_core #(
                               (!ex_serial || !fetch_pending);
     wire ex_actual_taken    = ex_branch_taken || ex_jump;
     wire [31:0] ex_actual_target = ex_mret ? mepc_out :
+                                   ex_sret ? sepc_out :
                                    ((ex_inst[6:0] == 7'h67) ? {ex_alu[31:1], 1'b0} : ex_alu);
     wire [31:0] ex_fallthrough   = ex_pc + (ex_is_rvc ? 32'd2 : 32'd4);
     wire ex_mispredict      = (ex_actual_taken != ex_pred_taken) ||
@@ -253,8 +265,12 @@ module exn_core #(
     wire [1:0] ex_addr_low      = ex_op1[1:0] + ex_imm[1:0];
     wire       csr_write_intent = (ex_csrop == 2'b01) || (ex_inst[19:15] != 5'd0);
     wire       ex_inst_pf       = (ex_fault == 2'b01);
+    wire       ex_priv_illegal  = (ex_mret && (cur_priv != 2'b11)) ||
+                                  (ex_sret && ((cur_priv == 2'b00) || ((cur_priv == 2'b01) && mstatus_tsr))) ||
+                                  (ex_sfence_vma && ((cur_priv == 2'b00) || ((cur_priv == 2'b01) && mstatus_tvm))) ||
+                                  (ex_wfi && ((cur_priv == 2'b00) || ((cur_priv == 2'b01) && mstatus_tw)));
     wire       ex_illegal       = !ex_inst_pf && (
-                                    ex_rvc_illegal || !legal_encoding(ex_inst) ||
+                                    ex_rvc_illegal || !legal_encoding(ex_inst) || ex_priv_illegal ||
                                     (ex_csr && (!csr_valid ||
                                      ((ex_inst[31:30] == 2'b11) && csr_write_intent)))
                                   );
@@ -265,10 +281,12 @@ module exn_core #(
                                     (ex_amo && (ex_rs1[1:0] != 2'b00))
                                   );
     wire       ex_exception     = ex_inst_pf || ex_illegal || ex_bad_data || ex_ecall;
+    wire [31:0] ecall_cause     = (cur_priv == 2'b11) ? 32'd11 :
+                                  (cur_priv == 2'b01) ? 32'd9 : 32'd8;
     wire [31:0] exception_cause = ex_inst_pf    ? 32'd12 :
                                   ex_illegal    ? 32'd2 :
                                   ex_bad_data   ? ((ex_write || (ex_amo && !ex_amo_is_lr)) ? 32'd6 : 32'd4) :
-                                                  32'd11;
+                                                  ecall_cause;
     wire [31:0] exception_tval  = ex_inst_pf    ? ex_fault_addr :
                                   ex_illegal    ? ex_raw_inst :
                                   ex_bad_data   ? ex_alu : 32'b0;
@@ -294,8 +312,8 @@ module exn_core #(
                          (!id_serial || (!ex_valid && !mem_valid && !wb_valid));
     wire serial_enter   = id_advance && id_serial;
     wire redirect_any   = serial_enter || redirect || irq_take || ex_trap_take;
-    wire [31:0] ext_redirect_pc = ex_trap_take ? mtvec_out :
-                                  irq_take     ? mtvec_out :
+    wire [31:0] ext_redirect_pc = ex_trap_take ? trap_target_out :
+                                  irq_take     ? trap_target_out :
                                   redirect     ? redirect_pc :
                                                  (id_pc + (id_is_rvc ? 32'd2 : 32'd4));
 
@@ -387,7 +405,7 @@ module exn_core #(
             retire_irq  <= irq_take;
             if (ex_trap_take || irq_take) begin
                 retire_trap_pc    <= irq_take ? fetch_issue_pc : ex_pc;
-                retire_trap_cause <= irq_take ? 32'h8000_0007 : exception_cause;
+                retire_trap_cause <= trap_cause_out;
             end
             perf_branch_resolved <= ex_transfer && ex_is_ctrl;
             perf_branch_mispred  <= ex_transfer && ex_is_ctrl && ex_mispredict;
@@ -396,7 +414,7 @@ module exn_core #(
                 bus_fault <= 1'b1;
 
             // LR/SC reservation tracking
-            if (ex_trap_take || irq_take || (ex_transfer && ex_mret)) begin
+            if (ex_trap_take || irq_take || (ex_transfer && (ex_mret || ex_sret))) begin
                 lr_valid <= 1'b0;
             end else if (mem_valid && mem_is_lr && (mem_lsu_hit_now || mem_lsu_wait_done)) begin
                 lr_valid <= 1'b1;
@@ -574,10 +592,13 @@ module exn_core #(
         .wb_sel    (ex_mux),
         .is_csr    (ex_csr),
         .csr_op    (ex_csrop),
-        .is_m_ext  (ex_mext),
-        .is_amo    (ex_amo),
-        .is_mret   (ex_mret),
-        .is_ecall  (ex_ecall)
+        .is_m_ext      (ex_mext),
+        .is_amo        (ex_amo),
+        .is_mret       (ex_mret),
+        .is_sret       (ex_sret),
+        .is_sfence_vma (ex_sfence_vma),
+        .is_wfi        (ex_wfi),
+        .is_ecall      (ex_ecall)
     );
 
     exn_amo_alu u_amo_alu (
@@ -634,8 +655,13 @@ module exn_core #(
         .csr_op          (ex_csrop),
         .csr_we          (ex_transfer && ex_csr && csr_write_intent),
         .is_mret         (ex_transfer && ex_mret),
-        .is_ecall        (1'b0),
+        .is_sret         (ex_transfer && ex_sret),
+        .retire_pulse    (wb_valid),
+        .sw_irq          (sw_irq),
         .timer_irq       (timer_irq),
+        .ext_irq_m       (1'b0),
+        .ext_irq_s       (1'b0),
+        .mtime_in        (clint_mtime),
         .take_irq        (irq_take),
         .take_exception  (ex_trap_take),
         .exception_cause (exception_cause),
@@ -643,9 +669,20 @@ module exn_core #(
         .epc             (irq_take ? fetch_issue_pc : ex_pc),
         .csr_rdata       (csr_rdata),
         .csr_valid       (csr_valid),
+        .priv_out        (cur_priv),
         .mepc_out        (mepc_out),
-        .mtvec_out       (mtvec_out),
-        .irq_pending     (irq_pending)
+        .sepc_out        (sepc_out),
+        .trap_target_out (trap_target_out),
+        .trap_cause_out  (trap_cause_out),
+        .irq_pending     (irq_pending),
+        .satp_out        (satp_out),
+        .mstatus_mprv    (mstatus_mprv),
+        .mstatus_mpp     (mstatus_mpp),
+        .mstatus_sum     (mstatus_sum),
+        .mstatus_mxr     (mstatus_mxr),
+        .mstatus_tvm     (mstatus_tvm),
+        .mstatus_tw      (mstatus_tw),
+        .mstatus_tsr     (mstatus_tsr)
     );
 
     exn_bpu #(
@@ -653,7 +690,8 @@ module exn_core #(
     ) u_bpu (
         .clk           (clk),
         .rst           (rst),
-        .flush         (fence_flush),
+        .flush         (fence_flush || ex_trap_take || irq_take ||
+                        (ex_transfer && (ex_mret || ex_sret || ex_sfence_vma))),
         .pred_pc_hw    (bpu_pred_pc_hw),
         .pred_taken    (bpu_pred_taken),
         .pred_target   (bpu_pred_target),
@@ -801,7 +839,9 @@ module exn_core #(
     ) u_router (
         .clk         (clk),
         .rst         (rst),
+        .sw_irq      (sw_irq),
         .timer_irq   (timer_irq),
+        .mtime_out   (clint_mtime),
         .arvalid     (arb_arvalid),
         .arready     (arb_arready),
         .araddr      (arb_araddr),

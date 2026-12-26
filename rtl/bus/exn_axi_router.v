@@ -1,10 +1,13 @@
 module exn_axi_router #(
     parameter        ENABLE_CLINT  = 1,
-    parameter [15:0] CLINT_BASE_HI = 16'h0200
+    parameter [15:0] CLINT_BASE_HI = 16'h0200,
+    parameter        MTIME_DIV     = 1
 )(
     input         clk,
     input         rst,
+    output        sw_irq,
     output        timer_irq,
+    output [63:0] mtime_out,
     input         arvalid,
     output        arready,
     input  [31:0] araddr,
@@ -71,11 +74,14 @@ module exn_axi_router #(
             assign ext_bready  = bready  && !clint_write;
 
             exn_clint #(
-                .BASE_HI (CLINT_BASE_HI)
+                .BASE_HI   (CLINT_BASE_HI),
+                .MTIME_DIV (MTIME_DIV)
             ) u_clint (
                 .clk       (clk),
                 .rst       (rst),
+                .sw_irq    (sw_irq),
                 .timer_irq (timer_irq),
+                .mtime_out (mtime_out),
                 .arvalid   (arvalid && clint_read),
                 .arready   (clint_arready),
                 .araddr    (araddr),
@@ -95,7 +101,9 @@ module exn_axi_router #(
                 .bresp     (clint_bresp)
             );
         end else begin : gen_bypass
+            assign sw_irq      = 1'b0;
             assign timer_irq   = 1'b0;
+            assign mtime_out   = 64'b0;
             assign arready     = ext_arready;
             assign rvalid      = ext_rvalid;
             assign rlast       = ext_rlast;

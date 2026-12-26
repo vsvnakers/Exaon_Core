@@ -17,6 +17,9 @@ module exn_decoder (
     output reg       is_m_ext,
     output reg       is_amo,
     output reg       is_mret,
+    output reg       is_sret,
+    output reg       is_sfence_vma,
+    output reg       is_wfi,
     output reg       is_ecall
 );
     wire [6:0] opcode = inst[6:0];
@@ -89,10 +92,13 @@ module exn_decoder (
         wb_sel    = 2'b00;
         is_csr    = 1'b0;
         csr_op    = 2'b00;
-        is_m_ext  = 1'b0;
-        is_amo    = 1'b0;
-        is_mret   = 1'b0;
-        is_ecall  = 1'b0;
+        is_m_ext      = 1'b0;
+        is_amo        = 1'b0;
+        is_mret       = 1'b0;
+        is_sret       = 1'b0;
+        is_sfence_vma = 1'b0;
+        is_wfi        = 1'b0;
+        is_ecall      = 1'b0;
 
         case (opcode)
             7'b0110111, 7'b0010111: begin // LUI, AUIPC
@@ -160,12 +166,19 @@ module exn_decoder (
             7'b1110011: begin // SYSTEM
                 case (funct3)
                     3'b000: begin
-                        if (inst[31:20] == 12'h302) begin
+                        if (inst == 32'h3020_0073) begin
                             do_jump = 1'b1;
                             is_mret = 1'b1;
-                        end else if (inst[31:20] == 12'h000) begin
+                        end else if (inst == 32'h1020_0073) begin
+                            do_jump = 1'b1;
+                            is_sret = 1'b1;
+                        end else if (inst == 32'h0000_0073) begin
                             do_jump  = 1'b1;
                             is_ecall = 1'b1;
+                        end else if (inst == 32'h1050_0073) begin
+                            is_wfi = 1'b1;
+                        end else if ((inst[31:25] == 7'b0001001) && (inst[11:7] == 5'd0)) begin
+                            is_sfence_vma = 1'b1;
                         end
                     end
                     3'b001, 3'b101: begin
