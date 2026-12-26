@@ -2,6 +2,7 @@ module exn_core #(
     parameter [31:0] RESET_PC            = 32'h8000_0000,
     parameter        ICACHE_INDEX_BITS   = 4,
     parameter        ICACHE_BURST_ENABLE = 0,
+    parameter        DCACHE_INDEX_BITS   = 4,
     parameter        ENABLE_CLINT        = 1,
     parameter [15:0] CLINT_BASE_HI       = 16'h0200
 )(
@@ -31,7 +32,7 @@ module exn_core #(
     input         arready,
     output [31:0] araddr,
     output [7:0]  arlen,
-    output [2:0]  axi_size,
+    output [2:0]  arsize,
     input         rvalid,
     input         rlast,
     output        rready,
@@ -40,10 +41,13 @@ module exn_core #(
     output        awvalid,
     input         awready,
     output [31:0] awaddr,
+    output [7:0]  awlen,
+    output [2:0]  awsize,
     output        wvalid,
     input         wready,
     output [31:0] wdata,
     output [3:0]  wstrb,
+    output        wlast,
     input         bvalid,
     output        bready,
     input  [1:0]  bresp
@@ -68,6 +72,7 @@ module exn_core #(
     reg [31:0] wb_pc, wb_inst, wb_result;
     reg        wb_regwrite, wb_serial_q, wb_ebreak_q;
     reg        muldiv_started, muldiv_ready;
+    reg        fence_done;
 
     wire [31:0] rf_rs1, rf_rs2, ex_imm;
     wire [31:0] ex_alu, ex_result, ex_op1, ex_op2;
@@ -80,6 +85,20 @@ module exn_core #(
     wire [31:0] mem_ifu_addr, mem_ifu_rdata;
     wire [7:0]  mem_ifu_len;
     wire [1:0]  mem_ifu_resp;
+    wire        mem_lsu_rd_req_valid, mem_lsu_rd_req_ready, mem_lsu_rd_resp_valid, mem_lsu_rd_resp_last;
+    wire [31:0] mem_lsu_rd_addr, mem_lsu_rd_rdata;
+    wire [7:0]  mem_lsu_rd_len;
+    wire [2:0]  mem_lsu_rd_size;
+    wire [1:0]  mem_lsu_rd_resp;
+    wire        mem_lsu_wr_req_valid, mem_lsu_wr_req_ready;
+    wire [31:0] mem_lsu_wr_addr, mem_lsu_wr_wdata;
+    wire [7:0]  mem_lsu_wr_len;
+    wire [2:0]  mem_lsu_wr_size;
+    wire        mem_lsu_wr_wvalid, mem_lsu_wr_wready, mem_lsu_wr_wlast;
+    wire [3:0]  mem_lsu_wr_wstrb;
+    wire        mem_lsu_wr_bvalid;
+    wire [1:0]  mem_lsu_wr_bresp;
+    wire        dcache_flush_done;
     wire        arb_arvalid, arb_arready, arb_rvalid, arb_rready;
     wire        arb_awvalid, arb_awready, arb_wvalid, arb_wready;
     wire        arb_bvalid, arb_bready, arb_rlast;
@@ -146,12 +165,14 @@ module exn_core #(
     wire ex_is_call     = ((ex_inst[6:0] == 7'h6f) || (ex_inst[6:0] == 7'h67)) && ex_rd_link;
     wire ex_is_ret      = (ex_inst[6:0] == 7'h67) && !ex_rd_link && ex_rs1_link;
 
-    assign perf_dcache_hit  = 1'b0;
-    assign perf_dcache_miss = 1'b0;
+    wire ex_fence       = (ex_inst[6:0] == 7'h0f);
+    wire dcache_flush_req = ex_valid && ex_fence && !ex_exception && !fence_done;
 
-    wire ex_ready_value = !ex_mext || muldiv_ready;
-    wire mem_ready      = !mem_valid || (mem_phase == MEM_DONE);
-    wire mem_transfer   = mem_valid && (mem_phase == MEM_DONE);
+    wire ex_ready_value = (!ex_mext || muldiv_ready) && (!ex_fence || fence_done);
+    wire mem_lsu_hit_now   = mem_valid && (mem_phase == MEM_REQ) && lsu_req_ready && lsu_resp_valid;
+    wire mem_lsu_wait_done = mem_valid && (mem_phase == MEM_WAIT) && lsu_resp_valid;
+    wire mem_transfer      = mem_valid && ((mem_phase == MEM_DONE) || mem_lsu_hit_now || mem_lsu_wait_done);
+    wire mem_ready         = !mem_valid || mem_transfer;
     wire ex_transfer    = ex_valid && !ex_exception && ex_ready_value && mem_ready &&
                           (!ex_serial || !fetch_pending);
     wire ex_actual_taken    = ex_branch_taken || ex_jump;
@@ -265,6 +286,7 @@ module exn_core #(
             bus_fault      <= 1'b0;
             perf_branch_resolved <= 1'b0; perf_branch_mispred <= 1'b0;
             muldiv_started <= 1'b0; muldiv_ready <= 1'b0;
+            fence_done     <= 1'b0;
         end else begin
             retire_valid  <= wb_valid;
             retire_ebreak <= wb_valid && wb_ebreak_q;
@@ -288,20 +310,17 @@ module exn_core #(
             if (mem_transfer) begin
                 wb_pc       <= mem_pc;
                 wb_inst     <= mem_inst;
-                wb_result   <= mem_result;
+                wb_result   <= (mem_read && (mem_lsu_hit_now || mem_lsu_wait_done)) ? load_result : mem_result;
                 wb_rd       <= mem_rd;
                 wb_regwrite <= mem_regwrite;
                 wb_serial_q <= mem_serial_q;
                 wb_ebreak_q <= mem_ebreak_q;
+                if ((mem_lsu_hit_now || mem_lsu_wait_done) && (lsu_resp != 2'b00))
+                    bus_fault <= 1'b1;
             end
 
-            if (mem_valid && (mem_phase == MEM_REQ) && lsu_req_ready)
+            if (mem_valid && (mem_phase == MEM_REQ) && lsu_req_ready && !lsu_resp_valid)
                 mem_phase <= MEM_WAIT;
-            if (mem_valid && (mem_phase == MEM_WAIT) && lsu_resp_valid) begin
-                mem_phase <= MEM_DONE;
-                if (mem_read) mem_result <= load_result;
-                if (lsu_resp != 2'b00) bus_fault <= 1'b1;
-            end
             if (mem_ready) begin
                 mem_valid <= ex_transfer;
                 if (ex_transfer) begin
@@ -322,10 +341,12 @@ module exn_core #(
 
             if (ex_valid && ex_mext && !ex_exception && !muldiv_started) muldiv_started <= 1'b1;
             if (ex_valid && ex_mext && muldiv_done) muldiv_ready <= 1'b1;
+            if (ex_valid && ex_fence && dcache_flush_done) fence_done <= 1'b1;
             if (!ex_valid || ex_transfer || ex_trap_take) begin
                 ex_valid       <= id_advance;
                 muldiv_started <= 1'b0;
                 muldiv_ready   <= 1'b0;
+                fence_done     <= 1'b0;
                 if (id_advance) begin
                     ex_pc          <= id_pc;
                     ex_inst        <= id_inst;
@@ -506,47 +527,103 @@ module exn_core #(
         .perf_miss       (perf_icache_miss)
     );
 
+    exn_dcache #(
+        .SET_BITS (DCACHE_INDEX_BITS)
+    ) u_dcache (
+        .clk               (clk),
+        .rst               (rst),
+        .cpu_req_valid     (mem_valid && (mem_phase == MEM_REQ)),
+        .cpu_req_ready     (lsu_req_ready),
+        .cpu_write         (mem_write),
+        .cpu_addr          (mem_addr),
+        .cpu_size          (access_size),
+        .cpu_wdata         (store_data),
+        .cpu_wstrb         (store_mask),
+        .cpu_resp_valid    (lsu_resp_valid),
+        .cpu_rdata         (lsu_rdata),
+        .cpu_resp          (lsu_resp),
+        .flush_req         (dcache_flush_req),
+        .flush_done        (dcache_flush_done),
+        .mem_rd_req_valid  (mem_lsu_rd_req_valid),
+        .mem_rd_req_ready  (mem_lsu_rd_req_ready),
+        .mem_rd_addr       (mem_lsu_rd_addr),
+        .mem_rd_len        (mem_lsu_rd_len),
+        .mem_rd_size       (mem_lsu_rd_size),
+        .mem_rd_resp_valid (mem_lsu_rd_resp_valid),
+        .mem_rd_resp_last  (mem_lsu_rd_resp_last),
+        .mem_rd_rdata      (mem_lsu_rd_rdata),
+        .mem_rd_resp       (mem_lsu_rd_resp),
+        .mem_wr_req_valid  (mem_lsu_wr_req_valid),
+        .mem_wr_req_ready  (mem_lsu_wr_req_ready),
+        .mem_wr_addr       (mem_lsu_wr_addr),
+        .mem_wr_len        (mem_lsu_wr_len),
+        .mem_wr_size       (mem_lsu_wr_size),
+        .mem_wr_wvalid     (mem_lsu_wr_wvalid),
+        .mem_wr_wready     (mem_lsu_wr_wready),
+        .mem_wr_wdata      (mem_lsu_wr_wdata),
+        .mem_wr_wstrb      (mem_lsu_wr_wstrb),
+        .mem_wr_wlast      (mem_lsu_wr_wlast),
+        .mem_wr_bvalid     (mem_lsu_wr_bvalid),
+        .mem_wr_bresp      (mem_lsu_wr_bresp),
+        .perf_hit          (perf_dcache_hit),
+        .perf_miss         (perf_dcache_miss)
+    );
+
     exn_axi_arbiter u_arbiter (
-        .clk            (clk),
-        .rst            (rst),
-        .ifu_req_valid  (mem_ifu_req_valid),
-        .ifu_req_ready  (mem_ifu_req_ready),
-        .ifu_addr       (mem_ifu_addr),
-        .ifu_len        (mem_ifu_len),
-        .ifu_resp_valid (mem_ifu_resp_valid),
-        .ifu_resp_last  (mem_ifu_resp_last),
-        .ifu_rdata      (mem_ifu_rdata),
-        .ifu_resp       (mem_ifu_resp),
-        .lsu_req_valid  (mem_valid && (mem_phase == MEM_REQ)),
-        .lsu_req_ready  (lsu_req_ready),
-        .lsu_write      (mem_write),
-        .lsu_addr       (mem_addr),
-        .lsu_size       (access_size),
-        .lsu_wdata      (store_data),
-        .lsu_wstrb      (store_mask),
-        .lsu_resp_valid (lsu_resp_valid),
-        .lsu_rdata      (lsu_rdata),
-        .lsu_resp       (lsu_resp),
-        .arvalid        (arb_arvalid),
-        .arready        (arb_arready),
-        .araddr         (arb_araddr),
-        .arlen          (arlen),
-        .axi_size       (axi_size),
-        .rvalid         (arb_rvalid),
-        .rlast          (arb_rlast),
-        .rready         (arb_rready),
-        .rdata          (arb_rdata),
-        .rresp          (arb_rresp),
-        .awvalid        (arb_awvalid),
-        .awready        (arb_awready),
-        .awaddr         (arb_awaddr),
-        .wvalid         (arb_wvalid),
-        .wready         (arb_wready),
-        .wdata          (arb_wdata),
-        .wstrb          (arb_wstrb),
-        .bvalid         (arb_bvalid),
-        .bready         (arb_bready),
-        .bresp          (arb_bresp)
+        .clk               (clk),
+        .rst               (rst),
+        .ifu_req_valid     (mem_ifu_req_valid),
+        .ifu_req_ready     (mem_ifu_req_ready),
+        .ifu_addr          (mem_ifu_addr),
+        .ifu_len           (mem_ifu_len),
+        .ifu_resp_valid    (mem_ifu_resp_valid),
+        .ifu_resp_last     (mem_ifu_resp_last),
+        .ifu_rdata         (mem_ifu_rdata),
+        .ifu_resp          (mem_ifu_resp),
+        .lsu_rd_req_valid  (mem_lsu_rd_req_valid),
+        .lsu_rd_req_ready  (mem_lsu_rd_req_ready),
+        .lsu_rd_addr       (mem_lsu_rd_addr),
+        .lsu_rd_len        (mem_lsu_rd_len),
+        .lsu_rd_size       (mem_lsu_rd_size),
+        .lsu_rd_resp_valid (mem_lsu_rd_resp_valid),
+        .lsu_rd_resp_last  (mem_lsu_rd_resp_last),
+        .lsu_rd_rdata      (mem_lsu_rd_rdata),
+        .lsu_rd_resp       (mem_lsu_rd_resp),
+        .lsu_wr_req_valid  (mem_lsu_wr_req_valid),
+        .lsu_wr_req_ready  (mem_lsu_wr_req_ready),
+        .lsu_wr_addr       (mem_lsu_wr_addr),
+        .lsu_wr_len        (mem_lsu_wr_len),
+        .lsu_wr_size       (mem_lsu_wr_size),
+        .lsu_wr_wvalid     (mem_lsu_wr_wvalid),
+        .lsu_wr_wready     (mem_lsu_wr_wready),
+        .lsu_wr_wdata      (mem_lsu_wr_wdata),
+        .lsu_wr_wstrb      (mem_lsu_wr_wstrb),
+        .lsu_wr_wlast      (mem_lsu_wr_wlast),
+        .lsu_wr_bvalid     (mem_lsu_wr_bvalid),
+        .lsu_wr_bresp      (mem_lsu_wr_bresp),
+        .arvalid           (arb_arvalid),
+        .arready           (arb_arready),
+        .araddr            (arb_araddr),
+        .arlen             (arlen),
+        .arsize            (arsize),
+        .rvalid            (arb_rvalid),
+        .rlast             (arb_rlast),
+        .rready            (arb_rready),
+        .rdata             (arb_rdata),
+        .rresp             (arb_rresp),
+        .awvalid           (arb_awvalid),
+        .awready           (arb_awready),
+        .awaddr            (arb_awaddr),
+        .awlen             (awlen),
+        .awsize            (awsize),
+        .wvalid            (arb_wvalid),
+        .wready            (arb_wready),
+        .wdata             (arb_wdata),
+        .wstrb             (arb_wstrb),
+        .wlast             (wlast),
+        .bvalid            (arb_bvalid),
+        .bready            (arb_bready),
+        .bresp             (arb_bresp)
     );
 
     exn_axi_router #(

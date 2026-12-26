@@ -7,6 +7,7 @@ rtl/core/exn_imm_gen.v
 rtl/core/exn_muldiv.v
 rtl/core/exn_regfile.v
 rtl/cache/exn_icache.v
+rtl/cache/exn_dcache.v
 rtl/bus/exn_axi_arbiter.v
 rtl/bus/exn_clint.v
 rtl/bus/exn_axi_router.v

@@ -2,6 +2,7 @@ module exn_axi4_top #(
     parameter [31:0] RESET_PC            = 32'h8000_0000,
     parameter        ICACHE_INDEX_BITS   = 4,
     parameter        ICACHE_BURST_ENABLE = 0,
+    parameter        DCACHE_INDEX_BITS   = 4,
     parameter        ENABLE_CLINT        = 1,
     parameter [15:0] CLINT_BASE_HI       = 16'h0200
 )(
@@ -71,17 +72,12 @@ module exn_axi4_top #(
     output        perf_branch_resolved,
     output        perf_branch_mispred
 );
-    wire       rst = ~rst_n;
-    wire [2:0] axi_size;
+    wire rst = ~rst_n;
 
     assign m_axi_awid    = 4'd0;
-    assign m_axi_awlen   = 8'd0;
-    assign m_axi_awsize  = axi_size;
     assign m_axi_awburst = 2'b01;
-    assign m_axi_wlast   = 1'b1;
 
     assign m_axi_arid    = 4'd0;
-    assign m_axi_arsize  = axi_size;
     assign m_axi_arburst = 2'b01;
 
     // Single-ID in-order master: response IDs are ignored.
@@ -93,13 +89,14 @@ module exn_axi4_top #(
         .RESET_PC            (RESET_PC),
         .ICACHE_INDEX_BITS   (ICACHE_INDEX_BITS),
         .ICACHE_BURST_ENABLE (ICACHE_BURST_ENABLE),
+        .DCACHE_INDEX_BITS   (DCACHE_INDEX_BITS),
         .ENABLE_CLINT        (ENABLE_CLINT),
         .CLINT_BASE_HI       (CLINT_BASE_HI)
     ) u_core (
-        .clk           (clk),
-        .rst           (rst),
-        .debug_pc      (debug_pc),
-        .debug_a0      (debug_a0),
+        .clk                  (clk),
+        .rst                  (rst),
+        .debug_pc             (debug_pc),
+        .debug_a0             (debug_a0),
         .retire_valid         (retire_valid),
         .retire_ebreak        (retire_ebreak),
         .retire_pc            (retire_pc),
@@ -118,25 +115,28 @@ module exn_axi4_top #(
         .perf_dcache_miss     (perf_dcache_miss),
         .perf_branch_resolved (perf_branch_resolved),
         .perf_branch_mispred  (perf_branch_mispred),
-        .arvalid       (m_axi_arvalid),
-        .arready       (m_axi_arready),
-        .araddr        (m_axi_araddr),
-        .arlen         (m_axi_arlen),
-        .axi_size      (axi_size),
-        .rvalid        (m_axi_rvalid),
-        .rlast         (m_axi_rlast),
-        .rready        (m_axi_rready),
-        .rdata         (m_axi_rdata),
-        .rresp         (m_axi_rresp),
-        .awvalid       (m_axi_awvalid),
-        .awready       (m_axi_awready),
-        .awaddr        (m_axi_awaddr),
-        .wvalid        (m_axi_wvalid),
-        .wready        (m_axi_wready),
-        .wdata         (m_axi_wdata),
-        .wstrb         (m_axi_wstrb),
-        .bvalid        (m_axi_bvalid),
-        .bready        (m_axi_bready),
-        .bresp         (m_axi_bresp)
+        .arvalid              (m_axi_arvalid),
+        .arready              (m_axi_arready),
+        .araddr               (m_axi_araddr),
+        .arlen                (m_axi_arlen),
+        .arsize               (m_axi_arsize),
+        .rvalid               (m_axi_rvalid),
+        .rlast                (m_axi_rlast),
+        .rready               (m_axi_rready),
+        .rdata                (m_axi_rdata),
+        .rresp                (m_axi_rresp),
+        .awvalid              (m_axi_awvalid),
+        .awready              (m_axi_awready),
+        .awaddr               (m_axi_awaddr),
+        .awlen                (m_axi_awlen),
+        .awsize               (m_axi_awsize),
+        .wvalid               (m_axi_wvalid),
+        .wready               (m_axi_wready),
+        .wdata                (m_axi_wdata),
+        .wstrb                (m_axi_wstrb),
+        .wlast                (m_axi_wlast),
+        .bvalid               (m_axi_bvalid),
+        .bready               (m_axi_bready),
+        .bresp                (m_axi_bresp)
     );
 endmodule

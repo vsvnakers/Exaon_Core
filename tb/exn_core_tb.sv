@@ -162,11 +162,11 @@ module exn_core_tb #(
     logic [1:0]  rd_resp_q;
     logic        rd_last_q;
 
-    logic        aw_have, w_have;
+    logic        aw_have, wr_need_b;
     logic [31:0] aw_addr_q;
+    logic [7:0]  aw_rem_q;
     logic [3:0]  aw_id_q;
-    logic [31:0] w_data_q;
-    logic [3:0]  w_strb_q;
+    logic [1:0]  wr_resp_q;
     logic        b_valid_q;
     logic [1:0]  b_resp_q;
     logic [3:0]  b_id_q;
@@ -213,8 +213,8 @@ module exn_core_tb #(
     assign m_axi_rlast   = rd_last_q;
     assign m_axi_rid     = rd_id;
 
-    assign m_axi_awready = !aw_have && !b_valid_q && allow_aw;
-    assign m_axi_wready  = !w_have  && !b_valid_q && allow_w;
+    assign m_axi_awready = !aw_have && !wr_need_b && !b_valid_q && allow_aw;
+    assign m_axi_wready  =  aw_have && !wr_need_b && !b_valid_q && allow_w;
     assign m_axi_bvalid  = b_valid_q;
     assign m_axi_bresp   = b_resp_q;
     assign m_axi_bid     = b_id_q;
@@ -237,11 +237,11 @@ module exn_core_tb #(
             rd_last_q    <= 1'b0;
 
             aw_have      <= 1'b0;
-            w_have       <= 1'b0;
+            wr_need_b    <= 1'b0;
             aw_addr_q    <= 32'b0;
+            aw_rem_q     <= 8'b0;
             aw_id_q      <= 4'b0;
-            w_data_q     <= 32'b0;
-            w_strb_q     <= 4'b0;
+            wr_resp_q    <= 2'b00;
             b_valid_q    <= 1'b0;
             b_resp_q     <= 2'b00;
             b_id_q       <= 4'b0;
@@ -280,37 +280,47 @@ module exn_core_tb #(
                 end
             end
 
-            // Write channel
+            // Write channel (supports single-beat and INCR bursts)
             if (b_valid_q && m_axi_bready)
                 b_valid_q <= 1'b0;
 
             if (m_axi_awvalid && m_axi_awready) begin
                 aw_have   <= 1'b1;
                 aw_addr_q <= m_axi_awaddr;
+                aw_rem_q  <= m_axi_awlen;
                 aw_id_q   <= m_axi_awid;
-            end
-            if (m_axi_wvalid && m_axi_wready) begin
-                w_have   <= 1'b1;
-                w_data_q <= m_axi_wdata;
-                w_strb_q <= m_axi_wstrb;
+                wr_resp_q <= 2'b00;
             end
 
-            if (aw_have && w_have && !b_valid_q && allow_b) begin
+            if (m_axi_wvalid && m_axi_wready) begin
                 logic [31:0] widx;
+                logic [1:0]  beat_resp;
                 widx = (aw_addr_q - MEM_BASE) >> 2;
                 if (in_ram(aw_addr_q)) begin
-                    if (w_strb_q[0]) mem[widx][7:0]   <= w_data_q[7:0];
-                    if (w_strb_q[1]) mem[widx][15:8]  <= w_data_q[15:8];
-                    if (w_strb_q[2]) mem[widx][23:16] <= w_data_q[23:16];
-                    if (w_strb_q[3]) mem[widx][31:24] <= w_data_q[31:24];
-                    b_resp_q <= 2'b00;
+                    if (m_axi_wstrb[0]) mem[widx][7:0]   <= m_axi_wdata[7:0];
+                    if (m_axi_wstrb[1]) mem[widx][15:8]  <= m_axi_wdata[15:8];
+                    if (m_axi_wstrb[2]) mem[widx][23:16] <= m_axi_wdata[23:16];
+                    if (m_axi_wstrb[3]) mem[widx][31:24] <= m_axi_wdata[31:24];
+                    beat_resp = wr_resp_q;
                 end else begin
-                    b_resp_q <= 2'b10;
+                    beat_resp = 2'b10;
                 end
+                wr_resp_q <= beat_resp;
+
+                if (m_axi_wlast || (aw_rem_q == 8'd0)) begin
+                    aw_have   <= 1'b0;
+                    wr_need_b <= 1'b1;
+                end else begin
+                    aw_addr_q <= aw_addr_q + 32'd4;
+                    aw_rem_q  <= aw_rem_q - 8'd1;
+                end
+            end
+
+            if (wr_need_b && !b_valid_q && allow_b) begin
                 b_id_q    <= aw_id_q;
+                b_resp_q  <= wr_resp_q;
                 b_valid_q <= 1'b1;
-                aw_have   <= 1'b0;
-                w_have    <= 1'b0;
+                wr_need_b <= 1'b0;
             end
 
             // Completion checks

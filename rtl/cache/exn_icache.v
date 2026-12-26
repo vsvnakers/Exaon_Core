@@ -1,5 +1,5 @@
 module exn_icache #(
-    parameter INDEX_BITS   = 4,
+    parameter INDEX_BITS   = 4, // set index bits: (1<<INDEX_BITS) sets x 2 ways x 16B line
     parameter BURST_ENABLE = 0
 )(
     input         clk,
@@ -27,20 +27,27 @@ module exn_icache #(
     output reg    perf_hit,
     output reg    perf_miss
 );
-    localparam LINES = 1 << INDEX_BITS;
+    localparam SETS     = 1 << INDEX_BITS;
+    localparam WORDS    = SETS * 4;
+    localparam TAG_BITS = 28 - INDEX_BITS;
     localparam [1:0] IDLE = 2'd0, HIT_RESP = 2'd1, MISS_WAIT = 2'd2;
 
     reg [1:0]  state;
     reg [31:0] hit_data;
     reg [1:0]  hit_resp;
     reg [31:2] pending_addr;
-    reg        pending_cacheable;
+    reg        pending_fill;
     reg        pending_burst;
+    reg        pending_way;
     reg [1:0]  beat_index, pending_error;
     reg [31:0] pending_word;
-    reg [LINES-1:0] valid;
-    reg [31:INDEX_BITS+2] tags [0:LINES-1];
-    reg [31:0] data [0:LINES-1];
+
+    reg [SETS-1:0]     valid0, valid1;
+    reg [SETS-1:0]     lru;
+    reg [TAG_BITS-1:0] tag0  [0:SETS-1];
+    reg [TAG_BITS-1:0] tag1  [0:SETS-1];
+    reg [31:0]         data0 [0:WORDS-1];
+    reg [31:0]         data1 [0:WORDS-1];
 
     // Memory regions:
     //   0x0000_0000..0x0fff_ffff (except 0x0200_xxxx CLINT): cacheable on-chip RAM
@@ -65,104 +72,131 @@ module exn_icache #(
         end
     endfunction
 
-    wire [INDEX_BITS-1:0] req_index = cpu_addr[INDEX_BITS+1:2];
-    wire hit = cacheable(cpu_addr[31:16]) && valid[req_index] &&
-               (tags[req_index] == cpu_addr[31:INDEX_BITS+2]);
-    wire [31:2] fill_word_addr = pending_burst ?
-        {pending_addr[31:4], beat_index} : pending_addr[31:2];
-    wire [INDEX_BITS-1:0] fill_index = fill_word_addr[INDEX_BITS+1:2];
-    wire [INDEX_BITS-1:0] invalid_index = invalidate_addr[INDEX_BITS+1:2];
-    wire fill = (state == MISS_WAIT) && mem_resp_valid &&
-                pending_cacheable && (mem_resp == 2'b00);
+    wire [INDEX_BITS-1:0] req_set   = cpu_addr[INDEX_BITS+3:4];
+    wire [1:0]            req_word  = cpu_addr[3:2];
+    wire [TAG_BITS-1:0]   req_tag   = cpu_addr[31:INDEX_BITS+4];
+    wire [INDEX_BITS+1:0] req_widx  = {req_set, req_word};
 
-    genvar row;
-    generate
-        for (row = 0; row < LINES; row = row + 1) begin : cache_rows
-            always @(posedge clk) begin
-                if (!rst && fill && (fill_index == row[INDEX_BITS-1:0])) begin
-                    data[row] <= mem_rdata;
-                    tags[row] <= fill_word_addr[31:INDEX_BITS+2];
-                end
-            end
-        end
-    endgenerate
+    wire hit0 = cacheable(cpu_addr[31:16]) && valid0[req_set] && (tag0[req_set] == req_tag);
+    wire hit1 = cacheable(cpu_addr[31:16]) && valid1[req_set] && (tag1[req_set] == req_tag);
+    wire hit  = hit0 || hit1;
+    wire victim_way = !valid0[req_set] ? 1'b0 : (!valid1[req_set] ? 1'b1 : lru[req_set]);
+
+    wire [INDEX_BITS-1:0] fill_set  = pending_addr[INDEX_BITS+3:4];
+    wire [TAG_BITS-1:0]   fill_tag  = pending_addr[31:INDEX_BITS+4];
+    wire [INDEX_BITS+1:0] fill_widx = {fill_set, beat_index};
+
+    wire [INDEX_BITS-1:0] inv_set   = invalidate_addr[INDEX_BITS+3:4];
+    wire [TAG_BITS-1:0]   inv_tag   = invalidate_addr[31:INDEX_BITS+4];
 
     wire can_accept = (state == IDLE) || ((state == HIT_RESP) && cpu_resp_ready);
     wire [31:0] miss_word = (pending_burst && (beat_index != pending_addr[3:2])) ?
                             pending_word : mem_rdata;
     wire [1:0]  miss_resp = (pending_error != 2'b00) ? pending_error : mem_resp;
 
-    assign mem_req_valid = can_accept && cpu_req_valid && !hit;
-    assign mem_addr      = burstable(cpu_addr[31:28]) ? {cpu_addr[31:4], 4'b0} : cpu_addr;
-    assign mem_len       = burstable(cpu_addr[31:28]) ? 8'd3 : 8'd0;
-    assign cpu_req_ready = can_accept && (hit || mem_req_ready);
+    assign mem_req_valid  = can_accept && cpu_req_valid && !hit;
+    assign mem_addr       = burstable(cpu_addr[31:28]) ? {cpu_addr[31:4], 4'b0} : cpu_addr;
+    assign mem_len        = burstable(cpu_addr[31:28]) ? 8'd3 : 8'd0;
+    assign cpu_req_ready  = can_accept && (hit || mem_req_ready);
     assign cpu_resp_valid = (state == HIT_RESP) ||
                             ((state == MISS_WAIT) && mem_resp_valid && mem_resp_last);
-    assign cpu_rdata = (state == HIT_RESP) ? hit_data : miss_word;
-    assign cpu_resp  = (state == HIT_RESP) ? hit_resp : miss_resp;
+    assign cpu_rdata      = (state == HIT_RESP) ? hit_data : miss_word;
+    assign cpu_resp       = (state == HIT_RESP) ? hit_resp : miss_resp;
 
+    integer i;
     always @(posedge clk) begin
         if (rst) begin
-            state             <= IDLE;
-            valid             <= {LINES{1'b0}};
-            hit_data          <= 32'b0;
-            hit_resp          <= 2'b00;
-            pending_addr      <= 30'b0;
-            pending_cacheable <= 1'b0;
-            pending_burst     <= 1'b0;
-            beat_index        <= 2'b0;
-            pending_error     <= 2'b0;
-            pending_word      <= 32'b0;
-            perf_hit          <= 1'b0;
-            perf_miss         <= 1'b0;
+            state         <= IDLE;
+            valid0        <= {SETS{1'b0}};
+            valid1        <= {SETS{1'b0}};
+            lru           <= {SETS{1'b0}};
+            hit_data      <= 32'b0;
+            hit_resp      <= 2'b00;
+            pending_addr  <= 30'b0;
+            pending_fill  <= 1'b0;
+            pending_burst <= 1'b0;
+            pending_way   <= 1'b0;
+            beat_index    <= 2'b0;
+            pending_error <= 2'b0;
+            pending_word  <= 32'b0;
+            perf_hit      <= 1'b0;
+            perf_miss     <= 1'b0;
+            for (i = 0; i < SETS; i = i + 1) begin
+                tag0[i] <= {TAG_BITS{1'b0}};
+                tag1[i] <= {TAG_BITS{1'b0}};
+            end
         end else begin
             perf_hit  <= 1'b0;
             perf_miss <= 1'b0;
+
             case (state)
                 IDLE: if (cpu_req_valid && cpu_req_ready) begin
                     if (hit) begin
-                        hit_data <= data[req_index];
-                        hit_resp <= 2'b00;
-                        state    <= HIT_RESP;
-                        perf_hit <= 1'b1;
+                        hit_data     <= hit0 ? data0[req_widx] : data1[req_widx];
+                        hit_resp     <= 2'b00;
+                        lru[req_set] <= hit0 ? 1'b1 : 1'b0;
+                        state        <= HIT_RESP;
+                        perf_hit     <= 1'b1;
                     end else begin
-                        pending_addr      <= cpu_addr[31:2];
-                        pending_cacheable <= cacheable(cpu_addr[31:16]);
-                        pending_burst     <= burstable(cpu_addr[31:28]);
-                        beat_index        <= 2'b0;
-                        pending_error     <= 2'b0;
-                        state             <= MISS_WAIT;
-                        perf_miss         <= 1'b1;
+                        pending_addr  <= cpu_addr[31:2];
+                        pending_burst <= burstable(cpu_addr[31:28]);
+                        pending_fill  <= cacheable(cpu_addr[31:16]) && burstable(cpu_addr[31:28]);
+                        pending_way   <= victim_way;
+                        beat_index    <= 2'b0;
+                        pending_error <= 2'b0;
+                        state         <= MISS_WAIT;
+                        perf_miss     <= 1'b1;
                     end
                 end
+
                 HIT_RESP: if (cpu_resp_ready) begin
                     if (cpu_req_valid && cpu_req_ready) begin
                         if (hit) begin
-                            hit_data <= data[req_index];
-                            hit_resp <= 2'b00;
-                            state    <= HIT_RESP;
-                            perf_hit <= 1'b1;
+                            hit_data     <= hit0 ? data0[req_widx] : data1[req_widx];
+                            hit_resp     <= 2'b00;
+                            lru[req_set] <= hit0 ? 1'b1 : 1'b0;
+                            state        <= HIT_RESP;
+                            perf_hit     <= 1'b1;
                         end else begin
-                            pending_addr      <= cpu_addr[31:2];
-                            pending_cacheable <= cacheable(cpu_addr[31:16]);
-                            pending_burst     <= burstable(cpu_addr[31:28]);
-                            beat_index        <= 2'b0;
-                            pending_error     <= 2'b0;
-                            state             <= MISS_WAIT;
-                            perf_miss         <= 1'b1;
+                            pending_addr  <= cpu_addr[31:2];
+                            pending_burst <= burstable(cpu_addr[31:28]);
+                            pending_fill  <= cacheable(cpu_addr[31:16]) && burstable(cpu_addr[31:28]);
+                            pending_way   <= victim_way;
+                            beat_index    <= 2'b0;
+                            pending_error <= 2'b0;
+                            state         <= MISS_WAIT;
+                            perf_miss     <= 1'b1;
                         end
                     end else begin
                         state <= IDLE;
                     end
                 end
+
                 MISS_WAIT: if (mem_resp_valid) begin
                     if (pending_burst && (beat_index == pending_addr[3:2]))
                         pending_word <= mem_rdata;
                     if (mem_resp != 2'b00)
                         pending_error <= mem_resp;
-                    if (pending_cacheable && (mem_resp == 2'b00))
-                        valid[fill_index] <= 1'b1;
+
+                    if (pending_fill && (mem_resp == 2'b00)) begin
+                        if (pending_way)
+                            data1[fill_widx] <= mem_rdata;
+                        else
+                            data0[fill_widx] <= mem_rdata;
+                    end
+
                     if (mem_resp_last) begin
+                        if (pending_fill && (pending_error == 2'b00) && (mem_resp == 2'b00)) begin
+                            lru[fill_set] <= ~pending_way;
+                            if (pending_way) begin
+                                valid1[fill_set] <= 1'b1;
+                                tag1[fill_set]   <= fill_tag;
+                            end else begin
+                                valid0[fill_set] <= 1'b1;
+                                tag0[fill_set]   <= fill_tag;
+                            end
+                        end
+
                         if (cpu_resp_ready) begin
                             state <= IDLE;
                         end else begin
@@ -174,16 +208,21 @@ module exn_icache #(
                         beat_index <= beat_index + 2'd1;
                     end
                 end
+
                 default: state <= IDLE;
             endcase
 
-            if (invalidate && cacheable(invalidate_addr[31:16]) &&
-                valid[invalid_index] &&
-                (tags[invalid_index] == invalidate_addr[31:INDEX_BITS+2]))
-                valid[invalid_index] <= 1'b0;
+            if (invalidate && cacheable(invalidate_addr[31:16])) begin
+                if (valid0[inv_set] && (tag0[inv_set] == inv_tag))
+                    valid0[inv_set] <= 1'b0;
+                if (valid1[inv_set] && (tag1[inv_set] == inv_tag))
+                    valid1[inv_set] <= 1'b0;
+            end
 
-            if (flush)
-                valid <= {LINES{1'b0}};
+            if (flush) begin
+                valid0 <= {SETS{1'b0}};
+                valid1 <= {SETS{1'b0}};
+            end
         end
     end
 endmodule
