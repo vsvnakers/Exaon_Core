@@ -14,6 +14,7 @@ read_verilog rtl/core/exn_muldiv.v
 read_verilog rtl/core/exn_regfile.v
 read_verilog rtl/cache/exn_icache.v
 read_verilog rtl/cache/exn_dcache.v
+read_verilog rtl/mmu/exn_mmu.v
 read_verilog rtl/bus/exn_axi_arbiter.v
 read_verilog rtl/bus/exn_clint.v
 read_verilog rtl/bus/exn_axi_router.v

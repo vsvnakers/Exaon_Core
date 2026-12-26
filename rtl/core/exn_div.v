@@ -1,6 +1,7 @@
 module exn_div (
     input         clk,
     input         rst,
+    input         flush,
     input         start,
     input  [31:0] operand_a,
     input  [31:0] operand_b,
@@ -43,6 +44,9 @@ module exn_div (
             divisor  <= 32'b0;
             rem      <= 32'b0;
             quot     <= 32'b0;
+        end else if (flush) begin
+            busy <= 1'b0;
+            done <= 1'b0;
         end else begin
             done <= 1'b0;
             if (start && !busy) begin

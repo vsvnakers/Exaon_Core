@@ -133,22 +133,6 @@ public:
     StepResult res;
     res.pc = pc;
 
-    const uint16_t h0 = read_half_raw(pc);
-    const bool is_rvc = ((h0 & 3u) != 3u);
-    uint32_t raw_inst = 0u;
-    uint32_t inst     = 0u;
-    bool rvc_illegal  = false;
-
-    if (is_rvc) {
-      raw_inst = h0;
-      inst     = expand_rvc(h0, rvc_illegal);
-    } else {
-      const uint16_t h1 = read_half_raw(pc + 2u);
-      raw_inst = (uint32_t(h1) << 16) | uint32_t(h0);
-      inst     = raw_inst;
-    }
-    res.inst = raw_inst;
-
     auto trap = [&](uint32_t cause, uint32_t tval) -> StepResult {
       res.trapped    = true;
       res.trap_cause = cause;
@@ -174,6 +158,29 @@ public:
       }
       return res;
     };
+
+    uint32_t fetch_pa0 = 0u;
+    if (!translate(pc, 0u, fetch_pa0))
+      return trap(12u, pc);
+
+    const uint16_t h0 = read_half_raw(fetch_pa0);
+    const bool is_rvc = ((h0 & 3u) != 3u);
+    uint32_t raw_inst = 0u;
+    uint32_t inst     = 0u;
+    bool rvc_illegal  = false;
+
+    if (is_rvc) {
+      raw_inst = h0;
+      inst     = expand_rvc(h0, rvc_illegal);
+    } else {
+      uint32_t fetch_pa1 = 0u;
+      if (!translate(pc + 2u, 0u, fetch_pa1))
+        return trap(12u, pc + 2u);
+      const uint16_t h1 = read_half_raw(fetch_pa1);
+      raw_inst = (uint32_t(h1) << 16) | uint32_t(h0);
+      inst     = raw_inst;
+    }
+    res.inst = raw_inst;
 
     if (rvc_illegal)
       return trap(2u, raw_inst);
@@ -260,13 +267,16 @@ public:
       if (((funct3 == 1u || funct3 == 5u) && (addr & 1u)) ||
           (funct3 == 2u && (addr & 3u)))
         return trap(4u, addr);
-      if ((addr >> 16) == CLINT_HI) {
+      uint32_t pa = 0u;
+      if (!translate(addr, 1u, pa))
+        return trap(13u, addr);
+      if ((pa >> 16) == CLINT_HI) {
         res.mmio_sync = true;
         commit_rd(rd, 0u);
         break;
       }
-      uint32_t word = read_word_raw(addr & ~3u);
-      uint32_t shifted = word >> ((addr & 3u) * 8u);
+      uint32_t word = read_word_raw(pa & ~3u);
+      uint32_t shifted = word >> ((pa & 3u) * 8u);
       uint32_t val = 0u;
       switch (funct3) {
       case 0: val = sext(shifted & 0xffu, 8); break;
@@ -286,13 +296,16 @@ public:
       uint32_t addr = v1 + sext(imm, 12);
       if ((funct3 == 1u && (addr & 1u)) || (funct3 == 2u && (addr & 3u)))
         return trap(6u, addr);
+      uint32_t pa = 0u;
+      if (!translate(addr, 2u, pa))
+        return trap(15u, addr);
       if (lr_valid && ((addr & ~3u) == lr_addr))
         lr_valid = false;
-      if ((addr >> 16) != CLINT_HI) {
-        uint32_t mask = (funct3 == 0u) ? (0x1u << (addr & 3u)) :
-                        (funct3 == 1u) ? (0x3u << (addr & 3u)) : 0xfu;
-        uint32_t wdata = v2 << ((addr & 3u) * 8u);
-        write_word_masked(addr & ~3u, wdata, mask);
+      if ((pa >> 16) != CLINT_HI) {
+        uint32_t mask = (funct3 == 0u) ? (0x1u << (pa & 3u)) :
+                        (funct3 == 1u) ? (0x3u << (pa & 3u)) : 0xfu;
+        uint32_t wdata = v2 << ((pa & 3u) * 8u);
+        write_word_masked(pa & ~3u, wdata, mask);
       }
       break;
     }
@@ -311,22 +324,29 @@ public:
       const uint32_t addr = v1;
       if (addr & 3u)
         return trap((funct5 == 0x02u) ? 4u : 6u, addr);
+      uint32_t pa = 0u;
       if (funct5 == 0x02u) { // LR.W
+        if (!translate(addr, 1u, pa))
+          return trap(13u, addr);
         lr_valid = true;
         lr_addr  = addr;
-        commit_rd(rd, read_word_raw(addr));
+        commit_rd(rd, read_word_raw(pa));
       } else if (funct5 == 0x03u) { // SC.W
         if (lr_valid && lr_addr == addr) {
-          write_word_masked(addr, v2, 0xfu);
+          if (!translate(addr, 2u, pa))
+            return trap(15u, addr);
+          write_word_masked(pa, v2, 0xfu);
           commit_rd(rd, 0u);
         } else {
           commit_rd(rd, 1u);
         }
         lr_valid = false;
       } else { // AMO*.W
+        if (!translate(addr, 3u, pa))
+          return trap(15u, addr);
         if (lr_valid && lr_addr == addr)
           lr_valid = false;
-        const uint32_t oldv = read_word_raw(addr);
+        const uint32_t oldv = read_word_raw(pa);
         uint32_t newv = v2;
         switch (funct5) {
         case 0x01u: newv = v2; break;
@@ -340,7 +360,7 @@ public:
         case 0x1cu: newv = (oldv > v2) ? oldv : v2; break;
         default: break;
         }
-        write_word_masked(addr, newv, 0xfu);
+        write_word_masked(pa, newv, 0xfu);
         commit_rd(rd, oldv);
       }
       break;
@@ -500,6 +520,63 @@ public:
   }
 
 private:
+  bool translate(uint32_t va, uint32_t acc, uint32_t &pa_out) const {
+    uint8_t eff_priv = priv;
+    if (acc != 0u && priv == 3 && ((mstatus >> 17) & 1u)) {
+      eff_priv = static_cast<uint8_t>((mstatus >> 11) & 3u);
+      if (eff_priv == 2) eff_priv = 0;
+    }
+    if (((satp >> 31) == 0u) || (eff_priv == 3)) {
+      pa_out = va;
+      return true;
+    }
+    const bool sum = (mstatus >> 18) & 1u;
+    const bool mxr = (mstatus >> 19) & 1u;
+    uint32_t a = (satp & 0x000fffffu) << 12;
+    for (int level = 1; level >= 0; --level) {
+      uint32_t vpn = (level == 1) ? ((va >> 22) & 0x3ffu) : ((va >> 12) & 0x3ffu);
+      uint32_t pte_addr = a + (vpn << 2);
+      if (pte_addr < MEM_BASE || pte_addr >= MEM_BASE + MEM_SIZE)
+        return false;
+      uint32_t pte = read_word_raw(pte_addr);
+      bool v = pte & 1u;
+      bool r = (pte >> 1) & 1u;
+      bool w = (pte >> 2) & 1u;
+      bool x = (pte >> 3) & 1u;
+      bool u = (pte >> 4) & 1u;
+      bool a_bit = (pte >> 6) & 1u;
+      bool d_bit = (pte >> 7) & 1u;
+      if (!v || (!r && w) || ((pte >> 30) != 0u))
+        return false;
+      if (r || x) {
+        if (level == 1 && (((pte >> 10) & 0x3ffu) != 0u))
+          return false;
+        if (!a_bit) return false;
+        if (acc == 0u) {
+          if (!x) return false;
+          if ((eff_priv == 0 && !u) || (eff_priv == 1 && u)) return false;
+        } else if (acc == 1u) {
+          if (!(r || (mxr && x))) return false;
+          if ((eff_priv == 0 && !u) || (eff_priv == 1 && u && !sum)) return false;
+        } else if (acc == 2u) {
+          if (!w || !d_bit) return false;
+          if ((eff_priv == 0 && !u) || (eff_priv == 1 && u && !sum)) return false;
+        } else {
+          if (!r || !w || !d_bit) return false;
+          if ((eff_priv == 0 && !u) || (eff_priv == 1 && u && !sum)) return false;
+        }
+        uint32_t ppn_hi = (pte >> 20) & 0x3ffu;
+        uint32_t ppn_lo = (level == 1) ? ((va >> 12) & 0x3ffu) : ((pte >> 10) & 0x3ffu);
+        pa_out = (ppn_hi << 22) | (ppn_lo << 12) | (va & 0xfffu);
+        return true;
+      }
+      if (level == 0)
+        return false;
+      a = ((pte >> 10) & 0x000fffffu) << 12;
+    }
+    return false;
+  }
+
   uint16_t read_half_raw(uint32_t addr) const {
     uint32_t w = read_word_raw(addr & ~3u);
     return (addr & 2u) ? static_cast<uint16_t>(w >> 16) : static_cast<uint16_t>(w & 0xffffu);

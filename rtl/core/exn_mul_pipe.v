@@ -1,6 +1,7 @@
 module exn_mul_pipe (
     input             clk,
     input             rst,
+    input             flush,
     input             start,
     input      [31:0] operand_a,
     input      [31:0] operand_b,
@@ -63,6 +64,10 @@ module exn_mul_pipe (
 
             done       <= 1'b0;
             result     <= 32'b0;
+        end else if (flush) begin
+            s1_valid <= 1'b0;
+            s2_valid <= 1'b0;
+            done     <= 1'b0;
         end else begin
             // Stage 1
             s1_valid <= start;

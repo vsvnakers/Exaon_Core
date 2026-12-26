@@ -1,6 +1,7 @@
 module exn_muldiv (
     input         clk,
     input         rst,
+    input         flush,
     input         start,
     input  [31:0] operand_a,
     input  [31:0] operand_b,
@@ -27,6 +28,8 @@ module exn_muldiv (
         if (rst) begin
             busy       <= 1'b0;
             active_div <= 1'b0;
+        end else if (flush) begin
+            busy <= 1'b0;
         end else begin
             if (start && !busy) begin
                 busy       <= 1'b1;
@@ -40,6 +43,7 @@ module exn_muldiv (
     exn_mul_pipe u_mul_pipe (
         .clk       (clk),
         .rst       (rst),
+        .flush     (flush),
         .start     (mul_start),
         .operand_a (operand_a),
         .operand_b (operand_b),
@@ -51,6 +55,7 @@ module exn_muldiv (
     exn_div u_div (
         .clk       (clk),
         .rst       (rst),
+        .flush     (flush),
         .start     (div_start),
         .operand_a (operand_a),
         .operand_b (operand_b),

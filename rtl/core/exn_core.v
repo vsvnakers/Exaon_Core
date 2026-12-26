@@ -88,19 +88,26 @@ module exn_core #(
     wire [31:0] ex_alu, ex_result, ex_op1, ex_op2;
     wire [31:0] csr_rdata, mepc_out, sepc_out, trap_target_out, trap_cause_out;
     wire [1:0]  cur_priv;
-    /* verilator lint_off UNUSEDSIGNAL */
     wire [31:0] satp_out;
     wire        mstatus_mprv, mstatus_sum, mstatus_mxr;
     wire [1:0]  mstatus_mpp;
-    /* verilator lint_on UNUSEDSIGNAL */
     wire        mstatus_tvm, mstatus_tw, mstatus_tsr;
     wire [63:0] clint_mtime;
     wire        sw_irq;
     wire [31:0] id_rs1_value, id_rs2_value;
     wire [31:0] ifu_rdata, lsu_rdata;
-    wire [1:0]  ifu_resp, lsu_resp;
+    wire [1:0]  ifu_resp_err, lsu_resp;
     wire        ifu_req_valid, ifu_req_ready, ifu_resp_valid, ifu_resp_ready;
     wire [31:0] ifu_req_addr;
+    wire        ic_req_valid, ic_req_ready, ic_resp_valid, ic_resp_ready;
+    wire [31:0] ic_pa, ic_rdata;
+    wire [1:0]  ic_resp;
+    wire        dc_req_valid, dc_req_ready, dc_write, dc_resp_valid;
+    wire [31:0] dc_pa, dc_wdata, dc_rdata;
+    wire [2:0]  dc_size;
+    wire [3:0]  dc_wstrb;
+    wire [1:0]  dc_resp;
+    wire        mmu_lsu_pf;
     wire        lsu_req_ready, lsu_resp_valid;
     wire        fetch_out_valid, fetch_out_is_rvc, fetch_out_rvc_illegal, fetch_out_pred_taken;
     wire [31:0] fetch_out_pc, fetch_out_inst, fetch_out_raw_inst, fetch_out_pred_target, fetch_out_fault_addr;
@@ -244,8 +251,18 @@ module exn_core #(
                                 ((mem_phase == MEM_AMO_WR_WAIT) && lsu_resp_valid)
                               );
 
-    wire mem_transfer       = mem_valid && ((mem_phase == MEM_DONE) || mem_sc_fail_now ||
-                                            mem_lsu_hit_now || mem_lsu_wait_done || mem_amo_wr_done);
+    wire mem_amo_active     = (mem_phase == MEM_AMO_RD_REQ) || (mem_phase == MEM_AMO_RD_WAIT) ||
+                              (mem_phase == MEM_AMO_WR_REQ) || (mem_phase == MEM_AMO_WR_WAIT);
+    wire mem_busy_dcache    = mem_valid && ((mem_phase == MEM_WAIT) ||
+                                            (mem_phase == MEM_AMO_RD_WAIT) ||
+                                            (mem_phase == MEM_AMO_WR_WAIT));
+    wire mem_page_fault     = mem_valid && mmu_lsu_pf;
+    wire [31:0] mem_pf_cause = (mem_write || mem_amo_active) ? 32'd15 : 32'd13;
+    wire mem_trap_take      = mem_page_fault && !wb_valid && !fetch_pending;
+
+    wire mem_transfer       = mem_valid && !mem_page_fault &&
+                              ((mem_phase == MEM_DONE) || mem_sc_fail_now ||
+                               mem_lsu_hit_now || mem_lsu_wait_done || mem_amo_wr_done);
     wire mem_ready          = !mem_valid || mem_transfer;
 
     wire ex_ready_value     = (!ex_mext || muldiv_ready || muldiv_done) && (!ex_fence || fence_done);
@@ -292,7 +309,14 @@ module exn_core #(
                                   ex_bad_data   ? ex_alu : 32'b0;
 
     wire ex_trap_take = ex_valid && ex_exception && !mem_valid && !wb_valid && !fetch_pending;
+    wire any_exc_take = mem_trap_take || ex_trap_take;
+    wire [31:0] eff_exc_cause = mem_trap_take ? mem_pf_cause : exception_cause;
+    wire [31:0] eff_exc_tval  = mem_trap_take ? mem_addr     : exception_tval;
+    wire [31:0] eff_trap_epc  = irq_take      ? fetch_issue_pc :
+                                mem_trap_take ? mem_pc : ex_pc;
     wire fence_flush  = ex_transfer && (ex_inst[6:0] == 7'h0f) && (ex_inst[14:12] == 3'b001);
+    wire tlb_flush    = ex_transfer && (ex_sfence_vma ||
+                         (ex_csr && csr_write_intent && (ex_inst[31:20] == 12'h180)));
     wire irq_take     = irq_pending && !fetch_pending && !id_valid &&
                         !ex_valid && !mem_valid && !wb_valid;
 
@@ -311,14 +335,14 @@ module exn_core #(
                          !data_stall && !serial_busy && !redirect &&
                          (!id_serial || (!ex_valid && !mem_valid && !wb_valid));
     wire serial_enter   = id_advance && id_serial;
-    wire redirect_any   = serial_enter || redirect || irq_take || ex_trap_take;
-    wire [31:0] ext_redirect_pc = ex_trap_take ? trap_target_out :
+    wire redirect_any   = serial_enter || redirect || irq_take || any_exc_take;
+    wire [31:0] ext_redirect_pc = any_exc_take ? trap_target_out :
                                   irq_take     ? trap_target_out :
                                   redirect     ? redirect_pc :
                                                  (id_pc + (id_is_rvc ? 32'd2 : 32'd4));
 
     wire if_hold_fetch  = (id_valid && id_serial) || serial_busy || irq_pending ||
-                          (ex_valid && ex_exception);
+                          mem_page_fault || (ex_valid && ex_exception);
     wire if_out_ready   = (!id_valid || id_advance) && !if_hold_fetch && !redirect_any;
 
     assign id_rs1_value = (rs1_ex_match && ex_forward)    ? ex_result :
@@ -401,10 +425,10 @@ module exn_core #(
                 retire_rd    <= wb_rd;
                 retire_wdata <= wb_result;
             end
-            retire_trap <= ex_trap_take || irq_take;
+            retire_trap <= any_exc_take || irq_take;
             retire_irq  <= irq_take;
-            if (ex_trap_take || irq_take) begin
-                retire_trap_pc    <= irq_take ? fetch_issue_pc : ex_pc;
+            if (any_exc_take || irq_take) begin
+                retire_trap_pc    <= eff_trap_epc;
                 retire_trap_cause <= trap_cause_out;
             end
             perf_branch_resolved <= ex_transfer && ex_is_ctrl;
@@ -414,7 +438,7 @@ module exn_core #(
                 bus_fault <= 1'b1;
 
             // LR/SC reservation tracking
-            if (ex_trap_take || irq_take || (ex_transfer && (ex_mret || ex_sret))) begin
+            if (any_exc_take || irq_take || (ex_transfer && (ex_mret || ex_sret))) begin
                 lr_valid <= 1'b0;
             end else if (mem_valid && mem_is_lr && (mem_lsu_hit_now || mem_lsu_wait_done)) begin
                 lr_valid <= 1'b1;
@@ -471,7 +495,9 @@ module exn_core #(
                 endcase
             end
 
-            if (mem_ready) begin
+            if (mem_trap_take) begin
+                mem_valid <= 1'b0;
+            end else if (mem_ready) begin
                 mem_valid <= ex_transfer;
                 if (ex_transfer) begin
                     mem_pc       <= ex_pc;
@@ -498,10 +524,15 @@ module exn_core #(
                 end
             end
 
-            if (ex_valid && ex_mext && !ex_exception && !muldiv_started) muldiv_started <= 1'b1;
+            if (ex_valid && ex_mext && !ex_exception && !mem_page_fault && !muldiv_started) muldiv_started <= 1'b1;
             if (ex_valid && ex_mext && muldiv_done) muldiv_ready <= 1'b1;
             if (ex_valid && ex_fence && dcache_flush_done) fence_done <= 1'b1;
-            if (!ex_valid || ex_transfer || ex_trap_take) begin
+            if (mem_trap_take) begin
+                ex_valid       <= 1'b0;
+                muldiv_started <= 1'b0;
+                muldiv_ready   <= 1'b0;
+                fence_done     <= 1'b0;
+            end else if (!ex_valid || ex_transfer || ex_trap_take) begin
                 ex_valid       <= id_advance;
                 muldiv_started <= 1'b0;
                 muldiv_ready   <= 1'b0;
@@ -557,7 +588,7 @@ module exn_core #(
         .ic_resp_valid   (ifu_resp_valid),
         .ic_resp_ready   (ifu_resp_ready),
         .ic_resp_rdata   (ifu_rdata),
-        .ic_resp_err     ((ifu_resp != 2'b00) ? 2'b10 : 2'b00),
+        .ic_resp_err     (ifu_resp_err),
         .out_valid       (fetch_out_valid),
         .out_ready       (if_out_ready),
         .out_pc          (fetch_out_pc),
@@ -639,7 +670,8 @@ module exn_core #(
     exn_muldiv u_muldiv (
         .clk       (clk),
         .rst       (rst),
-        .start     (ex_valid && ex_mext && !ex_exception && !muldiv_started),
+        .flush     (mem_trap_take),
+        .start     (ex_valid && ex_mext && !ex_exception && !mem_page_fault && !muldiv_started),
         .operand_a (ex_rs1),
         .operand_b (ex_rs2),
         .funct3    (ex_inst[14:12]),
@@ -663,10 +695,10 @@ module exn_core #(
         .ext_irq_s       (1'b0),
         .mtime_in        (clint_mtime),
         .take_irq        (irq_take),
-        .take_exception  (ex_trap_take),
-        .exception_cause (exception_cause),
-        .exception_tval  (exception_tval),
-        .epc             (irq_take ? fetch_issue_pc : ex_pc),
+        .take_exception  (any_exc_take),
+        .exception_cause (eff_exc_cause),
+        .exception_tval  (eff_exc_tval),
+        .epc             (eff_trap_epc),
         .csr_rdata       (csr_rdata),
         .csr_valid       (csr_valid),
         .priv_out        (cur_priv),
@@ -690,8 +722,8 @@ module exn_core #(
     ) u_bpu (
         .clk           (clk),
         .rst           (rst),
-        .flush         (fence_flush || ex_trap_take || irq_take ||
-                        (ex_transfer && (ex_mret || ex_sret || ex_sfence_vma))),
+        .flush         (fence_flush || any_exc_take || irq_take || tlb_flush ||
+                        (ex_transfer && (ex_mret || ex_sret))),
         .pred_pc_hw    (bpu_pred_pc_hw),
         .pred_taken    (bpu_pred_taken),
         .pred_target   (bpu_pred_target),
@@ -706,19 +738,71 @@ module exn_core #(
         .upd_target_hw (ex_actual_target[31:1])
     );
 
+    exn_mmu #(
+        .TLB_ENTRIES (16)
+    ) u_mmu (
+        .clk            (clk),
+        .rst            (rst),
+        .cur_priv       (cur_priv),
+        .satp           (satp_out),
+        .mstatus_mprv   (mstatus_mprv),
+        .mstatus_mpp    (mstatus_mpp),
+        .mstatus_sum    (mstatus_sum),
+        .mstatus_mxr    (mstatus_mxr),
+        .flush_tlb      (tlb_flush),
+        .if_req_valid   (ifu_req_valid),
+        .if_req_ready   (ifu_req_ready),
+        .if_va          (ifu_req_addr),
+        .if_resp_valid  (ifu_resp_valid),
+        .if_resp_ready  (ifu_resp_ready),
+        .if_rdata       (ifu_rdata),
+        .if_resp_err    (ifu_resp_err),
+        .ic_req_valid   (ic_req_valid),
+        .ic_req_ready   (ic_req_ready),
+        .ic_pa          (ic_pa),
+        .ic_resp_valid  (ic_resp_valid),
+        .ic_resp_ready  (ic_resp_ready),
+        .ic_rdata       (ic_rdata),
+        .ic_resp        (ic_resp),
+        .lsu_req_valid  (mem_dcache_req),
+        .lsu_req_ready  (lsu_req_ready),
+        .lsu_write      (mem_dcache_write),
+        .lsu_is_amo     (mem_amo_active),
+        .lsu_busy_mem   (mem_busy_dcache),
+        .lsu_va         (mem_addr),
+        .lsu_size       (access_size),
+        .lsu_wdata      (mem_dcache_wdata),
+        .lsu_wstrb      (mem_dcache_wstrb),
+        .lsu_resp_valid (lsu_resp_valid),
+        .lsu_rdata      (lsu_rdata),
+        .lsu_resp       (lsu_resp),
+        .lsu_page_fault (mmu_lsu_pf),
+        .lsu_fault_ack  (mem_trap_take),
+        .dc_req_valid   (dc_req_valid),
+        .dc_req_ready   (dc_req_ready),
+        .dc_write       (dc_write),
+        .dc_pa          (dc_pa),
+        .dc_size        (dc_size),
+        .dc_wdata       (dc_wdata),
+        .dc_wstrb       (dc_wstrb),
+        .dc_resp_valid  (dc_resp_valid),
+        .dc_rdata       (dc_rdata),
+        .dc_resp        (dc_resp)
+    );
+
     exn_icache #(
         .INDEX_BITS   (ICACHE_INDEX_BITS),
         .BURST_ENABLE (ICACHE_BURST_ENABLE)
     ) u_icache (
         .clk             (clk),
         .rst             (rst),
-        .cpu_req_valid   (ifu_req_valid),
-        .cpu_req_ready   (ifu_req_ready),
-        .cpu_addr        (ifu_req_addr),
-        .cpu_resp_valid  (ifu_resp_valid),
-        .cpu_resp_ready  (ifu_resp_ready),
-        .cpu_rdata       (ifu_rdata),
-        .cpu_resp        (ifu_resp),
+        .cpu_req_valid   (ic_req_valid),
+        .cpu_req_ready   (ic_req_ready),
+        .cpu_addr        (ic_pa),
+        .cpu_resp_valid  (ic_resp_valid),
+        .cpu_resp_ready  (ic_resp_ready),
+        .cpu_rdata       (ic_rdata),
+        .cpu_resp        (ic_resp),
         .mem_req_valid   (mem_ifu_req_valid),
         .mem_req_ready   (mem_ifu_req_ready),
         .mem_addr        (mem_ifu_addr),
@@ -729,7 +813,7 @@ module exn_core #(
         .mem_resp        (mem_ifu_resp),
         .flush           (fence_flush),
         .invalidate      (store_commit_pulse),
-        .invalidate_addr (mem_addr),
+        .invalidate_addr (dc_pa),
         .perf_hit        (perf_icache_hit),
         .perf_miss       (perf_icache_miss)
     );
@@ -739,16 +823,16 @@ module exn_core #(
     ) u_dcache (
         .clk               (clk),
         .rst               (rst),
-        .cpu_req_valid     (mem_dcache_req),
-        .cpu_req_ready     (lsu_req_ready),
-        .cpu_write         (mem_dcache_write),
-        .cpu_addr          (mem_addr),
-        .cpu_size          (access_size),
-        .cpu_wdata         (mem_dcache_wdata),
-        .cpu_wstrb         (mem_dcache_wstrb),
-        .cpu_resp_valid    (lsu_resp_valid),
-        .cpu_rdata         (lsu_rdata),
-        .cpu_resp          (lsu_resp),
+        .cpu_req_valid     (dc_req_valid),
+        .cpu_req_ready     (dc_req_ready),
+        .cpu_write         (dc_write),
+        .cpu_addr          (dc_pa),
+        .cpu_size          (dc_size),
+        .cpu_wdata         (dc_wdata),
+        .cpu_wstrb         (dc_wstrb),
+        .cpu_resp_valid    (dc_resp_valid),
+        .cpu_rdata         (dc_rdata),
+        .cpu_resp          (dc_resp),
         .flush_req         (dcache_flush_req),
         .flush_done        (dcache_flush_done),
         .mem_rd_req_valid  (mem_lsu_rd_req_valid),

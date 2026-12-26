@@ -77,6 +77,7 @@ static bool check_op(Vexn_muldiv &dut, uint32_t a, uint32_t b, unsigned funct3) 
 int main() {
   Vexn_muldiv dut;
   dut.rst = 1;
+  dut.flush = 0;
   dut.start = 0;
   tick(dut);
   dut.rst = 0;
