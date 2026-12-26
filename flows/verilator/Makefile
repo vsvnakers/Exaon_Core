@@ -14,8 +14,8 @@ ASFLAGS := -march=rv32im_zicsr_zifencei -mabi=ilp32 -nostdlib -nostartfiles \
 CFLAGS  := -march=rv32im_zicsr_zifencei -mabi=ilp32 -O2 -ffreestanding \
            -fno-builtin -nostdlib -nostartfiles -Wl,-T,$(ROOT)/tb/programs/link.ld
 
-ASM_PROGS := smoke_rv32im exceptions bench_branch bench_mem bench_muldiv
-C_PROGS   := bench_c_kernel
+ASM_PROGS := smoke_rv32im exceptions test_isa_rv32im bench_branch bench_mem bench_muldiv
+C_PROGS   := bench_c_kernel test_cache_torture bench_real_suite
 PROGS     := $(ASM_PROGS) $(C_PROGS)
 HEXES     := $(addprefix $(BUILD_DIR)/programs/,$(addsuffix .hex,$(PROGS)))
 

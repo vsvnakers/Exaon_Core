@@ -1,6 +1,8 @@
 module exn_core_tb #(
     parameter        MEM_WORDS           = 16384,
     parameter [31:0] MEM_BASE            = 32'h8000_0000,
+    parameter        ICACHE_INDEX_BITS   = 4,
+    parameter        DCACHE_INDEX_BITS   = 4,
     parameter        ICACHE_BURST_ENABLE = 1
 )(
     input  logic clk,
@@ -86,8 +88,9 @@ module exn_core_tb #(
 
     exn_axi4_top #(
         .RESET_PC            (MEM_BASE),
-        .ICACHE_INDEX_BITS   (4),
+        .ICACHE_INDEX_BITS   (ICACHE_INDEX_BITS),
         .ICACHE_BURST_ENABLE (ICACHE_BURST_ENABLE),
+        .DCACHE_INDEX_BITS   (DCACHE_INDEX_BITS),
         .ENABLE_CLINT        (1),
         .CLINT_BASE_HI       (16'h0200)
     ) dut (
@@ -188,7 +191,7 @@ module exn_core_tb #(
             mem[i] = 32'h0000_0013; // nop
 
         seed = 0;
-        max_cycles = 200000;
+        max_cycles = 2000000;
         void'($value$plusargs("SEED=%d", seed));
         void'($value$plusargs("MAX_CYCLES=%d", max_cycles));
 

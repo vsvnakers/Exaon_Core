@@ -103,7 +103,6 @@ module exn_icache #(
     assign cpu_rdata      = (state == HIT_RESP) ? hit_data : miss_word;
     assign cpu_resp       = (state == HIT_RESP) ? hit_resp : miss_resp;
 
-    integer i;
     always @(posedge clk) begin
         if (rst) begin
             state         <= IDLE;
@@ -121,10 +120,6 @@ module exn_icache #(
             pending_word  <= 32'b0;
             perf_hit      <= 1'b0;
             perf_miss     <= 1'b0;
-            for (i = 0; i < SETS; i = i + 1) begin
-                tag0[i] <= {TAG_BITS{1'b0}};
-                tag1[i] <= {TAG_BITS{1'b0}};
-            end
         end else begin
             perf_hit  <= 1'b0;
             perf_miss <= 1'b0;

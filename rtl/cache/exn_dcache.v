@@ -171,7 +171,6 @@ module exn_dcache #(
     assign mem_wr_wstrb     = (state == S_WB_DATA) ? 4'b1111 : p_wstrb;
     assign mem_wr_wlast     = (state == S_WB_DATA) ? (beat == 2'd3) : 1'b1;
 
-    integer i;
     always @(posedge clk) begin
         if (rst) begin
             state        <= S_IDLE;
@@ -198,10 +197,6 @@ module exn_dcache #(
             flush_done   <= 1'b0;
             perf_hit     <= 1'b0;
             perf_miss    <= 1'b0;
-            for (i = 0; i < SETS; i = i + 1) begin
-                tag0[i] <= {TAG_BITS{1'b0}};
-                tag1[i] <= {TAG_BITS{1'b0}};
-            end
         end else begin
             flush_done <= 1'b0;
             perf_hit   <= 1'b0;
