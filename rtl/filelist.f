@@ -4,6 +4,8 @@ rtl/core/exn_branch.v
 rtl/core/exn_csr.v
 rtl/core/exn_decoder.v
 rtl/core/exn_imm_gen.v
+rtl/core/exn_mul_pipe.v
+rtl/core/exn_div.v
 rtl/core/exn_muldiv.v
 rtl/core/exn_regfile.v
 rtl/cache/exn_icache.v

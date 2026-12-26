@@ -168,7 +168,7 @@ module exn_core #(
     wire ex_fence       = (ex_inst[6:0] == 7'h0f);
     wire dcache_flush_req = ex_valid && ex_fence && !ex_exception && !fence_done;
 
-    wire ex_ready_value = (!ex_mext || muldiv_ready) && (!ex_fence || fence_done);
+    wire ex_ready_value = (!ex_mext || muldiv_ready || muldiv_done) && (!ex_fence || fence_done);
     wire mem_lsu_hit_now   = mem_valid && (mem_phase == MEM_REQ) && lsu_req_ready && lsu_resp_valid;
     wire mem_lsu_wait_done = mem_valid && (mem_phase == MEM_WAIT) && lsu_resp_valid;
     wire mem_transfer      = mem_valid && ((mem_phase == MEM_DONE) || mem_lsu_hit_now || mem_lsu_wait_done);

@@ -33,7 +33,7 @@ static uint32_t expected_div(uint32_t a, uint32_t b, unsigned op) {
 }
 
 static bool check_op(Vexn_muldiv &dut, uint32_t a, uint32_t b, unsigned funct3) {
-  const unsigned latency = (funct3 & 4) ? 32 : 16;
+  const unsigned latency = (funct3 & 4) ? 32 : 2;
   dut.operand_a = a;
   dut.operand_b = b;
   dut.funct3 = funct3;
@@ -42,8 +42,8 @@ static bool check_op(Vexn_muldiv &dut, uint32_t a, uint32_t b, unsigned funct3) 
   dut.start = 0;
 
   for (unsigned cycle = 1; cycle <= latency; ++cycle) {
-    dut.start = (cycle == 2);
-    if (cycle == 2) {
+    dut.start = (cycle == 1);
+    if (cycle == 1) {
       dut.operand_a = ~a;
       dut.operand_b = ~b;
       dut.funct3 = (funct3 + 1) & 7;
@@ -138,7 +138,7 @@ int main() {
   if (!check_op(dut, 7, 9, 0) || !check_op(dut, 100, 7, 4))
     return 1;
 
-  std::printf("PASS exn_muldiv: %u mul + %u div vectors, fixed latency & reset recovery\n",
+  std::printf("PASS exn_muldiv: %u mul (3-cycle pipe) + %u div (32-cycle) vectors & reset recovery\n",
               mul_checks, div_checks);
   return 0;
 }

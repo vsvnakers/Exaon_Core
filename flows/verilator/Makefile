@@ -35,11 +35,15 @@ all: lint sim-muldiv sim-core
 lint:
 	cd $(ROOT) && $(VERILATOR) --lint-only -Wall --top-module exn_axi4_top -f rtl/filelist.f
 
-$(BUILD_DIR)/muldiv/Vexn_muldiv: $(ROOT)/rtl/core/exn_muldiv.v $(ROOT)/tb/exn_muldiv_tb.cpp
+MULDIV_RTL := $(ROOT)/rtl/core/exn_mul_pipe.v \
+              $(ROOT)/rtl/core/exn_div.v \
+              $(ROOT)/rtl/core/exn_muldiv.v
+
+$(BUILD_DIR)/muldiv/Vexn_muldiv: $(MULDIV_RTL) $(ROOT)/tb/exn_muldiv_tb.cpp
 	@mkdir -p $(BUILD_DIR)/muldiv
 	$(VERILATOR) $(VFLAGS_COMMON) --top-module exn_muldiv \
 		--Mdir $(BUILD_DIR)/muldiv \
-		$(ROOT)/rtl/core/exn_muldiv.v $(ROOT)/tb/exn_muldiv_tb.cpp
+		$(MULDIV_RTL) $(ROOT)/tb/exn_muldiv_tb.cpp
 
 sim-muldiv: $(BUILD_DIR)/muldiv/Vexn_muldiv
 	$<
