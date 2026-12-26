@@ -70,6 +70,13 @@ module exn_zebu_top #(
     ) u_dut (
         .clk           (clk),
         .rst_n         (rst_n),
+        /* verilator lint_off PINCONNECTEMPTY */
+        .uart_tx_valid (),
+        .uart_tx_data  (),
+        .uart_rx_valid (1'b0),
+        .uart_rx_data  (8'h00),
+        .uart_rx_ready (),
+        /* verilator lint_on PINCONNECTEMPTY */
         .m_axi_awvalid (emu_axi_awvalid),
         .m_axi_awready (emu_axi_awready),
         .m_axi_awid    (emu_axi_awid),

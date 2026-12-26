@@ -28,7 +28,7 @@ CORE_DIR    := $(BUILD_DIR)/core
 VFLAGS_CORE := $(VFLAGS_COMMON)
 endif
 
-.PHONY: all lint sim-muldiv sim-core wave clean
+.PHONY: all lint sim-muldiv sim-core sim-linux wave clean
 
 all: lint sim-muldiv sim-core
 
@@ -76,6 +76,24 @@ sim-core: $(CORE_DIR)/Vexn_core_tb $(HEXES)
 				+VCD=$(BUILD_DIR)/$${prog}_seed$${seed}.vcd || exit 1; \
 		done; \
 	done
+
+$(BUILD_DIR)/linux/Vexn_axi4_top: $(RTL) $(ROOT)/tb/exn_linux_main.cpp
+	@mkdir -p $(BUILD_DIR)/linux
+	cd $(ROOT) && $(VERILATOR) $(VFLAGS_COMMON) --top-module exn_axi4_top \
+		--Mdir $(BUILD_DIR)/linux \
+		-GICACHE_INDEX_BITS=7 -GDCACHE_INDEX_BITS=7 \
+		-GICACHE_BURST_ENABLE=1 -GENABLE_CLINT=1 \
+		-GENABLE_PLIC=1 -GENABLE_UART=1 -GMTIME_DIV=10 \
+		-CFLAGS "-O3 -std=c++17" \
+		-f rtl/filelist.f $(ROOT)/tb/exn_linux_main.cpp
+
+$(BUILD_DIR)/programs/test_soc_uart_plic.bin: $(ROOT)/tb/programs/test_soc_uart_plic.S $(ROOT)/tb/programs/link.ld
+	@mkdir -p $(BUILD_DIR)/programs
+	$(CC) $(ASFLAGS) -o $(@:.bin=.elf) $<
+	$(OBJCOPY) -O binary $(@:.bin=.elf) $@
+
+sim-linux: $(BUILD_DIR)/linux/Vexn_axi4_top $(BUILD_DIR)/programs/test_soc_uart_plic.bin
+	$(BUILD_DIR)/linux/Vexn_axi4_top --bios $(BUILD_DIR)/programs/test_soc_uart_plic.bin --rx "X" --expect "EXAON_SOC_UART_PLIC:X!" --max-cycles 200000
 
 wave:
 	$(MAKE) TRACE=1 SEEDS=0 sim-core

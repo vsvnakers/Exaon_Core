@@ -96,6 +96,11 @@ module exn_core_tb #(
     ) dut (
         .clk           (clk),
         .rst_n         (rst_n),
+        .uart_tx_valid (),
+        .uart_tx_data  (),
+        .uart_rx_valid (1'b0),
+        .uart_rx_data  (8'h00),
+        .uart_rx_ready (),
         .m_axi_awvalid (m_axi_awvalid),
         .m_axi_awready (m_axi_awready),
         .m_axi_awid    (m_axi_awid),

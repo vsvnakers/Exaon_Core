@@ -4,12 +4,20 @@ module exn_core #(
     parameter        ICACHE_BURST_ENABLE = 0,
     parameter        DCACHE_INDEX_BITS   = 4,
     parameter        ENABLE_CLINT        = 1,
-    parameter [15:0] CLINT_BASE_HI       = 16'h0200
+    parameter [15:0] CLINT_BASE_HI       = 16'h0200,
+    parameter        MTIME_DIV           = 1,
+    parameter        ENABLE_PLIC         = 0,
+    parameter        ENABLE_UART         = 0
 )(
     input         clk,
     input         rst,
     output [31:0] debug_pc,
     output [31:0] debug_a0,
+    output        uart_tx_valid,
+    output [7:0]  uart_tx_data,
+    input         uart_rx_valid,
+    input  [7:0]  uart_rx_data,
+    output        uart_rx_ready,
     output reg    retire_valid,
     output reg    retire_ebreak,
     output reg [31:0] retire_pc,
@@ -93,7 +101,7 @@ module exn_core #(
     wire [1:0]  mstatus_mpp;
     wire        mstatus_tvm, mstatus_tw, mstatus_tsr;
     wire [63:0] clint_mtime;
-    wire        sw_irq;
+    wire        sw_irq, ext_irq_m, ext_irq_s;
     wire [31:0] id_rs1_value, id_rs2_value;
     wire [31:0] ifu_rdata, lsu_rdata;
     wire [1:0]  ifu_resp_err, lsu_resp;
@@ -691,8 +699,8 @@ module exn_core #(
         .retire_pulse    (wb_valid),
         .sw_irq          (sw_irq),
         .timer_irq       (timer_irq),
-        .ext_irq_m       (1'b0),
-        .ext_irq_s       (1'b0),
+        .ext_irq_m       (ext_irq_m),
+        .ext_irq_s       (ext_irq_s),
         .mtime_in        (clint_mtime),
         .take_irq        (irq_take),
         .take_exception  (any_exc_take),
@@ -919,13 +927,23 @@ module exn_core #(
 
     exn_axi_router #(
         .ENABLE_CLINT  (ENABLE_CLINT),
-        .CLINT_BASE_HI (CLINT_BASE_HI)
+        .CLINT_BASE_HI (CLINT_BASE_HI),
+        .MTIME_DIV     (MTIME_DIV),
+        .ENABLE_PLIC   (ENABLE_PLIC),
+        .ENABLE_UART   (ENABLE_UART)
     ) u_router (
-        .clk         (clk),
-        .rst         (rst),
-        .sw_irq      (sw_irq),
-        .timer_irq   (timer_irq),
-        .mtime_out   (clint_mtime),
+        .clk           (clk),
+        .rst           (rst),
+        .sw_irq        (sw_irq),
+        .timer_irq     (timer_irq),
+        .ext_irq_m     (ext_irq_m),
+        .ext_irq_s     (ext_irq_s),
+        .mtime_out     (clint_mtime),
+        .uart_tx_valid (uart_tx_valid),
+        .uart_tx_data  (uart_tx_data),
+        .uart_rx_valid (uart_rx_valid),
+        .uart_rx_data  (uart_rx_data),
+        .uart_rx_ready (uart_rx_ready),
         .arvalid     (arb_arvalid),
         .arready     (arb_arready),
         .araddr      (arb_araddr),

@@ -4,10 +4,20 @@ module exn_axi4_top #(
     parameter        ICACHE_BURST_ENABLE = 0,
     parameter        DCACHE_INDEX_BITS   = 4,
     parameter        ENABLE_CLINT        = 1,
-    parameter [15:0] CLINT_BASE_HI       = 16'h0200
+    parameter [15:0] CLINT_BASE_HI       = 16'h0200,
+    parameter        MTIME_DIV           = 1,
+    parameter        ENABLE_PLIC         = 0,
+    parameter        ENABLE_UART         = 0
 )(
     input         clk,
     input         rst_n,
+
+    // Optional serial console ports (active when ENABLE_UART=1)
+    output        uart_tx_valid,
+    output [7:0]  uart_tx_data,
+    input         uart_rx_valid,
+    input  [7:0]  uart_rx_data,
+    output        uart_rx_ready,
 
     // AXI4 master write address channel
     output        m_axi_awvalid,
@@ -91,12 +101,20 @@ module exn_axi4_top #(
         .ICACHE_BURST_ENABLE (ICACHE_BURST_ENABLE),
         .DCACHE_INDEX_BITS   (DCACHE_INDEX_BITS),
         .ENABLE_CLINT        (ENABLE_CLINT),
-        .CLINT_BASE_HI       (CLINT_BASE_HI)
+        .CLINT_BASE_HI       (CLINT_BASE_HI),
+        .MTIME_DIV           (MTIME_DIV),
+        .ENABLE_PLIC         (ENABLE_PLIC),
+        .ENABLE_UART         (ENABLE_UART)
     ) u_core (
         .clk                  (clk),
         .rst                  (rst),
         .debug_pc             (debug_pc),
         .debug_a0             (debug_a0),
+        .uart_tx_valid        (uart_tx_valid),
+        .uart_tx_data         (uart_tx_data),
+        .uart_rx_valid        (uart_rx_valid),
+        .uart_rx_data         (uart_rx_data),
+        .uart_rx_ready        (uart_rx_ready),
         .retire_valid         (retire_valid),
         .retire_ebreak        (retire_ebreak),
         .retire_pc            (retire_pc),

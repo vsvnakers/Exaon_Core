@@ -58,7 +58,9 @@ module exn_icache #(
         input [15:0] addr_hi;
         begin
             case (addr_hi[15:12])
-                4'h0: cacheable = (addr_hi[11:0] != 12'h200);
+                4'h0: cacheable = (addr_hi[11:0] != 12'h010) &&
+                                  (addr_hi[11:0] != 12'h200) &&
+                                  (addr_hi[11:10] != 2'b11);
                 4'h2, 4'h3, 4'h8, 4'h9: cacheable = 1'b1;
                 default: cacheable = 1'b0;
             endcase

@@ -16,6 +16,8 @@ rtl/cache/exn_dcache.v
 rtl/mmu/exn_mmu.v
 rtl/bus/exn_axi_arbiter.v
 rtl/bus/exn_clint.v
+rtl/bus/exn_plic.v
+rtl/bus/exn_uart16550.v
 rtl/bus/exn_axi_router.v
 rtl/core/exn_core.v
 rtl/top/exn_axi4_top.v
