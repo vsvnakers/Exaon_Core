@@ -1,4 +1,5 @@
 rtl/core/exn_alu.v
+rtl/core/exn_bpu.v
 rtl/core/exn_branch.v
 rtl/core/exn_csr.v
 rtl/core/exn_decoder.v

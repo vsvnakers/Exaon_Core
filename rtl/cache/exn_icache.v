@@ -8,6 +8,7 @@ module exn_icache #(
     output        cpu_req_ready,
     input  [31:0] cpu_addr,
     output        cpu_resp_valid,
+    input         cpu_resp_ready,
     output [31:0] cpu_rdata,
     output [1:0]  cpu_resp,
     output        mem_req_valid,
@@ -31,6 +32,7 @@ module exn_icache #(
 
     reg [1:0]  state;
     reg [31:0] hit_data;
+    reg [1:0]  hit_resp;
     reg [31:2] pending_addr;
     reg        pending_cacheable;
     reg        pending_burst;
@@ -85,22 +87,26 @@ module exn_icache #(
         end
     endgenerate
 
-    assign mem_req_valid = (state == IDLE) && cpu_req_valid && !hit;
+    wire can_accept = (state == IDLE) || ((state == HIT_RESP) && cpu_resp_ready);
+    wire [31:0] miss_word = (pending_burst && (beat_index != pending_addr[3:2])) ?
+                            pending_word : mem_rdata;
+    wire [1:0]  miss_resp = (pending_error != 2'b00) ? pending_error : mem_resp;
+
+    assign mem_req_valid = can_accept && cpu_req_valid && !hit;
     assign mem_addr      = burstable(cpu_addr[31:28]) ? {cpu_addr[31:4], 4'b0} : cpu_addr;
     assign mem_len       = burstable(cpu_addr[31:28]) ? 8'd3 : 8'd0;
-    assign cpu_req_ready = (state == IDLE) && (hit || mem_req_ready);
+    assign cpu_req_ready = can_accept && (hit || mem_req_ready);
     assign cpu_resp_valid = (state == HIT_RESP) ||
                             ((state == MISS_WAIT) && mem_resp_valid && mem_resp_last);
-    assign cpu_rdata = (state == HIT_RESP) ? hit_data :
-        ((pending_burst && (beat_index != pending_addr[3:2])) ? pending_word : mem_rdata);
-    assign cpu_resp  = (state == HIT_RESP) ? 2'b00 :
-                       ((pending_error != 2'b00) ? pending_error : mem_resp);
+    assign cpu_rdata = (state == HIT_RESP) ? hit_data : miss_word;
+    assign cpu_resp  = (state == HIT_RESP) ? hit_resp : miss_resp;
 
     always @(posedge clk) begin
         if (rst) begin
             state             <= IDLE;
             valid             <= {LINES{1'b0}};
             hit_data          <= 32'b0;
+            hit_resp          <= 2'b00;
             pending_addr      <= 30'b0;
             pending_cacheable <= 1'b0;
             pending_burst     <= 1'b0;
@@ -116,6 +122,7 @@ module exn_icache #(
                 IDLE: if (cpu_req_valid && cpu_req_ready) begin
                     if (hit) begin
                         hit_data <= data[req_index];
+                        hit_resp <= 2'b00;
                         state    <= HIT_RESP;
                         perf_hit <= 1'b1;
                     end else begin
@@ -128,7 +135,26 @@ module exn_icache #(
                         perf_miss         <= 1'b1;
                     end
                 end
-                HIT_RESP: state <= IDLE;
+                HIT_RESP: if (cpu_resp_ready) begin
+                    if (cpu_req_valid && cpu_req_ready) begin
+                        if (hit) begin
+                            hit_data <= data[req_index];
+                            hit_resp <= 2'b00;
+                            state    <= HIT_RESP;
+                            perf_hit <= 1'b1;
+                        end else begin
+                            pending_addr      <= cpu_addr[31:2];
+                            pending_cacheable <= cacheable(cpu_addr[31:16]);
+                            pending_burst     <= burstable(cpu_addr[31:28]);
+                            beat_index        <= 2'b0;
+                            pending_error     <= 2'b0;
+                            state             <= MISS_WAIT;
+                            perf_miss         <= 1'b1;
+                        end
+                    end else begin
+                        state <= IDLE;
+                    end
+                end
                 MISS_WAIT: if (mem_resp_valid) begin
                     if (pending_burst && (beat_index == pending_addr[3:2]))
                         pending_word <= mem_rdata;
@@ -136,10 +162,17 @@ module exn_icache #(
                         pending_error <= mem_resp;
                     if (pending_cacheable && (mem_resp == 2'b00))
                         valid[fill_index] <= 1'b1;
-                    if (mem_resp_last)
-                        state <= IDLE;
-                    else
+                    if (mem_resp_last) begin
+                        if (cpu_resp_ready) begin
+                            state <= IDLE;
+                        end else begin
+                            hit_data <= miss_word;
+                            hit_resp <= miss_resp;
+                            state    <= HIT_RESP;
+                        end
+                    end else begin
                         beat_index <= beat_index + 2'd1;
+                    end
                 end
                 default: state <= IDLE;
             endcase
