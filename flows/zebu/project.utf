@@ -1,0 +1,16 @@
+# Synopsys ZeBu Unified Testbench File (UTF) starter template for Exaon
+# Populate site-specific grid/architecture paths before running zCui.
+
+set_app_var(top_module, "exn_zebu_top")
+
+# Compile inputs
+add_verilog_filelist("flows/zebu/filelist.f")
+add_define("ZEBU")
+
+# Clocking (single synchronous domain via zceiClockPort)
+clock_config -name core_clk -port exn_zebu_top.u_zebu_clk.cclock
+
+# Emulation memory / transactor integration notes:
+# - Bind exn_zebu_top.emu_axi_* to a ZeBu AXI4 slave transactor or ZEMI-3 memory model
+# - Map emu_retire_ebreak and emu_bus_fault as dynamic trigger / stop conditions
+# - Enable waveform capture (FW / QiWC) on u_dut.u_core as needed
