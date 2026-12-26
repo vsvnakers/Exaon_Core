@@ -1,0 +1,13 @@
+rtl/core/exn_alu.v
+rtl/core/exn_branch.v
+rtl/core/exn_csr.v
+rtl/core/exn_decoder.v
+rtl/core/exn_imm_gen.v
+rtl/core/exn_muldiv.v
+rtl/core/exn_regfile.v
+rtl/cache/exn_icache.v
+rtl/bus/exn_axi_arbiter.v
+rtl/bus/exn_clint.v
+rtl/bus/exn_axi_router.v
+rtl/core/exn_core.v
+rtl/top/exn_axi4_top.v

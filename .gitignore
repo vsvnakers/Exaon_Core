@@ -1,0 +1,13 @@
+build/
+*.vcd
+*.fst
+*.elf
+*.bin
+*.hex
+*.log
+*.o
+*.d
+results.xml
+__pycache__/
+*.pyc
+.DS_Store
