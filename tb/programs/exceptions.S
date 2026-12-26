@@ -109,18 +109,17 @@ mis_sw_site:
     bne  s3, s4, fail
 
     # ------------------------------------------------------------------
-    # Test 8: Misaligned jump target (mcause = 0, mtval = target)
+    # Test 8: Illegal 16-bit RVC instruction (mcause = 2, mtval = 0x0000)
     # ------------------------------------------------------------------
     li   t6, 8
-    la   s4, mis_jalr_site
-    addi s4, s4, 2
-mis_jalr_site:
-    jalr zero, s4, 0
-    li   t0, 0
+    .balign 2
+ill_rvc_site:
+    .hword 0x0000
+    li   t0, 2
     bne  s1, t0, fail
-    la   t0, mis_jalr_site
+    la   t0, ill_rvc_site
     bne  s2, t0, fail
-    bne  s3, s4, fail
+    bne  s3, zero, fail
 
     li   a0, 0
     ebreak
@@ -134,7 +133,15 @@ trap_handler:
     csrr s1, mcause
     csrr s2, mepc
     csrr s3, mtval
+    lhu  t0, 0(s2)
+    andi t0, t0, 3
+    li   t1, 3
+    beq  t0, t1, trap_skip4
+    addi t0, s2, 2
+    j    trap_done
+trap_skip4:
     addi t0, s2, 4
+trap_done:
     csrw mepc, t0
     mret
 

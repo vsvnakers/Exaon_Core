@@ -35,7 +35,7 @@ module exn_csr (
         csr_valid = 1'b1;
         case (csr_addr)
             12'h300: csr_rdata = mstatus;
-            12'h301: csr_rdata = 32'h4000_1100; // RV32IM, M-mode only
+            12'h301: csr_rdata = 32'h4000_1105; // RV32IMAC
             12'h304: csr_rdata = mie;
             12'h305: csr_rdata = mtvec;
             12'h340: csr_rdata = mscratch;
@@ -61,7 +61,7 @@ module exn_csr (
             mtval    <= 32'b0;
             mie      <= 32'b0;
         end else if (take_exception || take_irq || is_ecall) begin
-            mepc          <= {epc[31:2], 2'b00};
+            mepc          <= {epc[31:1], 1'b0};
             mcause        <= take_exception ? exception_cause :
                              take_irq       ? 32'h8000_0007 : 32'd11;
             mtval         <= take_exception ? exception_tval : 32'b0;
@@ -78,7 +78,7 @@ module exn_csr (
                 12'h304: mie      <= csr_next & 32'h0000_0080;
                 12'h305: mtvec    <= {csr_next[31:2], 2'b00};
                 12'h340: mscratch <= csr_next;
-                12'h341: mepc     <= {csr_next[31:2], 2'b00};
+                12'h341: mepc     <= {csr_next[31:1], 1'b0};
                 12'h342: mcause   <= csr_next;
                 12'h343: mtval    <= csr_next;
                 default: ;

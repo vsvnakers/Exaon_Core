@@ -1,8 +1,11 @@
 rtl/core/exn_alu.v
+rtl/core/exn_amo_alu.v
 rtl/core/exn_bpu.v
 rtl/core/exn_branch.v
 rtl/core/exn_csr.v
 rtl/core/exn_decoder.v
+rtl/core/exn_rvc_dec.v
+rtl/core/exn_ifetch.v
 rtl/core/exn_imm_gen.v
 rtl/core/exn_mul_pipe.v
 rtl/core/exn_div.v

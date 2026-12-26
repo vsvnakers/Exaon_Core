@@ -15,6 +15,7 @@ module exn_decoder (
     output reg       is_csr,
     output reg [1:0] csr_op,     // 00=none, 01=rw, 10=rs, 11=rc
     output reg       is_m_ext,
+    output reg       is_amo,
     output reg       is_mret,
     output reg       is_ecall
 );
@@ -66,7 +67,8 @@ module exn_decoder (
             endcase
         end else if (opcode == 7'b1101111 || (opcode == 7'b1100111 && funct3 == 3'b000) ||
                      opcode == 7'b0010111 || opcode == 7'b1100011 ||
-                     opcode == 7'b0000011 || opcode == 7'b0100011) begin
+                     opcode == 7'b0000011 || opcode == 7'b0100011 ||
+                     opcode == 7'b0101111) begin
             alu_ctrl = 4'b0000;
         end else if (opcode == 7'b0110111) begin
             alu_ctrl = 4'b1010;
@@ -88,6 +90,7 @@ module exn_decoder (
         is_csr    = 1'b0;
         csr_op    = 2'b00;
         is_m_ext  = 1'b0;
+        is_amo    = 1'b0;
         is_mret   = 1'b0;
         is_ecall  = 1'b0;
 
@@ -127,6 +130,13 @@ module exn_decoder (
                 alu_src_a = 1'b1;
                 alu_src_b = 1'b1;
                 mem_size  = funct3;
+            end
+            7'b0101111: begin // RV32A (LR.W / SC.W / AMO*.W)
+                reg_write = 1'b1;
+                is_amo    = 1'b1;
+                alu_src_a = 1'b1;
+                alu_src_b = 1'b1;
+                mem_size  = 3'b010;
             end
             7'b1100011: begin // Branch
                 alu_src_a = 1'b0;

@@ -9,12 +9,12 @@ CC      := $(CROSS_COMPILE)gcc
 OBJCOPY := $(CROSS_COMPILE)objcopy
 RTL     := $(addprefix $(ROOT)/,$(shell cat $(ROOT)/rtl/filelist.f))
 
-ASFLAGS := -march=rv32im_zicsr_zifencei -mabi=ilp32 -nostdlib -nostartfiles \
+ASFLAGS := -march=rv32imac_zicsr_zifencei -mabi=ilp32 -nostdlib -nostartfiles \
            -Wl,-T,$(ROOT)/tb/programs/link.ld
-CFLAGS  := -march=rv32im_zicsr_zifencei -mabi=ilp32 -O2 -ffreestanding \
+CFLAGS  := -march=rv32imac_zicsr_zifencei -mabi=ilp32 -O2 -ffreestanding \
            -fno-builtin -nostdlib -nostartfiles -Wl,-T,$(ROOT)/tb/programs/link.ld
 
-ASM_PROGS := smoke_rv32im exceptions test_isa_rv32im bench_branch bench_mem bench_muldiv
+ASM_PROGS := smoke_rv32im exceptions test_isa_rv32im test_rv32ac bench_branch bench_mem bench_muldiv
 C_PROGS   := bench_c_kernel test_cache_torture bench_real_suite
 PROGS     := $(ASM_PROGS) $(C_PROGS)
 HEXES     := $(addprefix $(BUILD_DIR)/programs/,$(addsuffix .hex,$(PROGS)))

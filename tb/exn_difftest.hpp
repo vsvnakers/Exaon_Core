@@ -37,6 +37,8 @@ public:
   uint32_t mepc     = 0u;
   uint32_t mcause   = 0u;
   uint32_t mtval    = 0u;
+  bool     lr_valid = false;
+  uint32_t lr_addr  = 0u;
   std::vector<uint32_t> mem;
 
   ExnGoldenIss() : mem(MEM_WORDS, 0x00000013u) {}
@@ -56,7 +58,7 @@ public:
       if (idx < MEM_WORDS)
         mem[idx++] = static_cast<uint32_t>(std::stoul(tok, nullptr, 16));
     }
-    pc = MEM_BASE;
+    pc       = MEM_BASE;
     for (uint32_t &r : regs)
       r = 0;
     mstatus  = 0x00001800u;
@@ -66,16 +68,19 @@ public:
     mepc     = 0u;
     mcause   = 0u;
     mtval    = 0u;
+    lr_valid = false;
+    lr_addr  = 0u;
     return true;
   }
 
   void take_irq(uint32_t cause) {
-    mepc   = pc & ~3u;
-    mcause = cause;
-    mtval  = 0u;
+    lr_valid = false;
+    mepc     = pc & ~1u;
+    mcause   = cause;
+    mtval    = 0u;
     uint32_t mie_bit = (mstatus >> 3) & 1u;
-    mstatus = (mstatus & ~0x1888u) | (mie_bit << 7) | 0x1800u;
-    pc = mtvec;
+    mstatus  = (mstatus & ~0x1888u) | (mie_bit << 7) | 0x1800u;
+    pc       = mtvec;
   }
 
   void sync_reg(uint8_t rd, uint32_t val) {
@@ -86,8 +91,39 @@ public:
   StepResult step() {
     StepResult res;
     res.pc = pc;
-    uint32_t inst = read_word_raw(pc);
-    res.inst = inst;
+
+    const uint16_t h0 = read_half_raw(pc);
+    const bool is_rvc = ((h0 & 3u) != 3u);
+    uint32_t raw_inst = 0u;
+    uint32_t inst     = 0u;
+    bool rvc_illegal  = false;
+
+    if (is_rvc) {
+      raw_inst = h0;
+      inst     = expand_rvc(h0, rvc_illegal);
+    } else {
+      const uint16_t h1 = read_half_raw(pc + 2u);
+      raw_inst = (uint32_t(h1) << 16) | uint32_t(h0);
+      inst     = raw_inst;
+    }
+    res.inst = raw_inst;
+
+    auto trap = [&](uint32_t cause, uint32_t tval) -> StepResult {
+      res.trapped    = true;
+      res.trap_cause = cause;
+      res.trap_tval  = tval;
+      lr_valid       = false;
+      mepc           = pc & ~1u;
+      mcause         = cause;
+      mtval          = tval;
+      uint32_t mie_bit = (mstatus >> 3) & 1u;
+      mstatus        = (mstatus & ~0x1888u) | (mie_bit << 7) | 0x1800u;
+      pc             = mtvec;
+      return res;
+    };
+
+    if (rvc_illegal)
+      return trap(2u, raw_inst);
 
     const uint32_t opcode = inst & 0x7fu;
     const uint8_t  rd     = static_cast<uint8_t>((inst >> 7) & 0x1fu);
@@ -98,20 +134,8 @@ public:
 
     const uint32_t v1 = regs[rs1];
     const uint32_t v2 = regs[rs2];
-    uint32_t next_pc  = pc + 4u;
-
-    auto trap = [&](uint32_t cause, uint32_t tval) -> StepResult {
-      res.trapped    = true;
-      res.trap_cause = cause;
-      res.trap_tval  = tval;
-      mepc   = pc & ~3u;
-      mcause = cause;
-      mtval  = tval;
-      uint32_t mie_bit = (mstatus >> 3) & 1u;
-      mstatus = (mstatus & ~0x1888u) | (mie_bit << 7) | 0x1800u;
-      pc = mtvec;
-      return res;
-    };
+    const uint32_t fallthrough = pc + (is_rvc ? 2u : 4u);
+    uint32_t next_pc  = fallthrough;
 
     auto commit_rd = [&](uint8_t dst, uint32_t val) {
       if (dst != 0) {
@@ -142,26 +166,22 @@ public:
                      ((inst >> 20) & 1u) << 11 |
                      ((inst >> 12) & 0xffu) << 12;
       uint32_t target = pc + sext(imm, 21);
-      if (target & 2u)
-        return trap(0u, target);
-      commit_rd(rd, pc + 4u);
+      commit_rd(rd, fallthrough);
       next_pc = target;
       break;
     }
     case 0x67: { // JALR
       if (funct3 != 0u)
-        return trap(2u, inst);
+        return trap(2u, raw_inst);
       uint32_t imm = sext((inst >> 20) & 0xfffu, 12);
       uint32_t target = (v1 + imm) & ~1u;
-      if (target & 2u)
-        return trap(0u, target);
-      commit_rd(rd, pc + 4u);
+      commit_rd(rd, fallthrough);
       next_pc = target;
       break;
     }
     case 0x63: { // BRANCH
       if (funct3 == 2u || funct3 == 3u)
-        return trap(2u, inst);
+        return trap(2u, raw_inst);
       uint32_t imm = ((inst >> 31) & 1u) << 12 |
                      ((inst >> 7) & 1u) << 11 |
                      ((inst >> 25) & 0x3fu) << 5 |
@@ -176,17 +196,13 @@ public:
       case 7: taken = (v1 >= v2); break;
       default: break;
       }
-      if (taken) {
-        uint32_t target = pc + sext(imm, 13);
-        if (target & 2u)
-          return trap(0u, target);
-        next_pc = target;
-      }
+      if (taken)
+        next_pc = pc + sext(imm, 13);
       break;
     }
     case 0x03: { // LOAD
       if (funct3 != 0u && funct3 != 1u && funct3 != 2u && funct3 != 4u && funct3 != 5u)
-        return trap(2u, inst);
+        return trap(2u, raw_inst);
       uint32_t addr = v1 + sext((inst >> 20) & 0xfffu, 12);
       if (((funct3 == 1u || funct3 == 5u) && (addr & 1u)) ||
           (funct3 == 2u && (addr & 3u)))
@@ -212,16 +228,67 @@ public:
     }
     case 0x23: { // STORE
       if (funct3 > 2u)
-        return trap(2u, inst);
+        return trap(2u, raw_inst);
       uint32_t imm = (((inst >> 25) & 0x7fu) << 5) | ((inst >> 7) & 0x1fu);
       uint32_t addr = v1 + sext(imm, 12);
       if ((funct3 == 1u && (addr & 1u)) || (funct3 == 2u && (addr & 3u)))
         return trap(6u, addr);
+      if (lr_valid && ((addr & ~3u) == lr_addr))
+        lr_valid = false;
       if ((addr >> 16) != CLINT_HI) {
         uint32_t mask = (funct3 == 0u) ? (0x1u << (addr & 3u)) :
                         (funct3 == 1u) ? (0x3u << (addr & 3u)) : 0xfu;
         uint32_t wdata = v2 << ((addr & 3u) * 8u);
         write_word_masked(addr & ~3u, wdata, mask);
+      }
+      break;
+    }
+    case 0x2f: { // RV32A (LR.W / SC.W / AMO*.W)
+      if (funct3 != 2u)
+        return trap(2u, raw_inst);
+      const uint32_t funct5 = (inst >> 27) & 0x1fu;
+      if (funct5 == 0x02u && rs2 != 0u)
+        return trap(2u, raw_inst);
+      bool valid_amo = (funct5 == 0x02u || funct5 == 0x03u || funct5 == 0x01u ||
+                        funct5 == 0x00u || funct5 == 0x04u || funct5 == 0x0cu ||
+                        funct5 == 0x08u || funct5 == 0x10u || funct5 == 0x14u ||
+                        funct5 == 0x18u || funct5 == 0x1cu);
+      if (!valid_amo)
+        return trap(2u, raw_inst);
+      const uint32_t addr = v1;
+      if (addr & 3u)
+        return trap((funct5 == 0x02u) ? 4u : 6u, addr);
+      if (funct5 == 0x02u) { // LR.W
+        lr_valid = true;
+        lr_addr  = addr;
+        commit_rd(rd, read_word_raw(addr));
+      } else if (funct5 == 0x03u) { // SC.W
+        if (lr_valid && lr_addr == addr) {
+          write_word_masked(addr, v2, 0xfu);
+          commit_rd(rd, 0u);
+        } else {
+          commit_rd(rd, 1u);
+        }
+        lr_valid = false;
+      } else { // AMO*.W
+        if (lr_valid && lr_addr == addr)
+          lr_valid = false;
+        const uint32_t oldv = read_word_raw(addr);
+        uint32_t newv = v2;
+        switch (funct5) {
+        case 0x01u: newv = v2; break;
+        case 0x00u: newv = oldv + v2; break;
+        case 0x04u: newv = oldv ^ v2; break;
+        case 0x0cu: newv = oldv & v2; break;
+        case 0x08u: newv = oldv | v2; break;
+        case 0x10u: newv = (int32_t(oldv) < int32_t(v2)) ? oldv : v2; break;
+        case 0x14u: newv = (int32_t(oldv) > int32_t(v2)) ? oldv : v2; break;
+        case 0x18u: newv = (oldv < v2) ? oldv : v2; break;
+        case 0x1cu: newv = (oldv > v2) ? oldv : v2; break;
+        default: break;
+        }
+        write_word_masked(addr, newv, 0xfu);
+        commit_rd(rd, oldv);
       }
       break;
     }
@@ -233,7 +300,7 @@ public:
       case 0: val = v1 + imm; break;
       case 1:
         if (funct7 != 0u)
-          return trap(2u, inst);
+          return trap(2u, raw_inst);
         val = v1 << shamt;
         break;
       case 2: val = (static_cast<int32_t>(v1) < static_cast<int32_t>(imm)) ? 1u : 0u; break;
@@ -245,7 +312,7 @@ public:
         else if (funct7 == 0x20u)
           val = static_cast<uint32_t>(static_cast<int32_t>(v1) >> shamt);
         else
-          return trap(2u, inst);
+          return trap(2u, raw_inst);
         break;
       case 6: val = v1 | imm; break;
       case 7: val = v1 & imm; break;
@@ -262,20 +329,20 @@ public:
         case 1: val = static_cast<uint32_t>((int64_t(int32_t(v1)) * int64_t(int32_t(v2))) >> 32); break;
         case 2: val = static_cast<uint32_t>((int64_t(int32_t(v1)) * int64_t(uint64_t(v2))) >> 32); break;
         case 3: val = static_cast<uint32_t>((uint64_t(v1) * uint64_t(v2)) >> 32); break;
-        case 4: // DIV
+        case 4:
           if (v2 == 0u) val = 0xffffffffu;
           else if (v1 == 0x80000000u && v2 == 0xffffffffu) val = 0x80000000u;
           else val = static_cast<uint32_t>(int32_t(v1) / int32_t(v2));
           break;
-        case 5: // DIVU
+        case 5:
           val = (v2 == 0u) ? 0xffffffffu : (v1 / v2);
           break;
-        case 6: // REM
+        case 6:
           if (v2 == 0u) val = v1;
           else if (v1 == 0x80000000u && v2 == 0xffffffffu) val = 0u;
           else val = static_cast<uint32_t>(int32_t(v1) % int32_t(v2));
           break;
-        case 7: // REMU
+        case 7:
           val = (v2 == 0u) ? v1 : (v1 % v2);
           break;
         default: break;
@@ -297,14 +364,14 @@ public:
                   ? (v1 - v2)
                   : static_cast<uint32_t>(static_cast<int32_t>(v1) >> (v2 & 0x1fu));
       } else {
-        return trap(2u, inst);
+        return trap(2u, raw_inst);
       }
       commit_rd(rd, val);
       break;
     }
     case 0x0f: { // FENCE / FENCE.I
       if (funct3 != 0u && funct3 != 1u)
-        return trap(2u, inst);
+        return trap(2u, raw_inst);
       break;
     }
     case 0x73: { // SYSTEM / CSR
@@ -314,24 +381,25 @@ public:
         } else if (inst == 0x00100073u) { // EBREAK
           res.is_ebreak = true;
         } else if (inst == 0x30200073u) { // MRET
+          lr_valid = false;
           uint32_t mpie = (mstatus >> 7) & 1u;
           mstatus = (mstatus & ~0x1888u) | (mpie << 3) | (1u << 7) | 0x1800u;
           next_pc = mepc;
         } else if (inst == 0x10500073u) { // WFI
-          // Treat as NOP
+          // NOP
         } else {
-          return trap(2u, inst);
+          return trap(2u, raw_inst);
         }
       } else if (funct3 != 4u) {
         const uint32_t csr_addr = (inst >> 20) & 0xfffu;
-        const uint32_t op       = funct3 & 3u; // 1=RW, 2=RS, 3=RC
+        const uint32_t op       = funct3 & 3u;
         const bool write_intent = (op == 1u) || (rs1 != 0u);
         uint32_t csr_val = 0u;
         bool valid = read_csr(csr_addr, csr_val);
         if (!valid || (((csr_addr >> 10) == 3u) && write_intent))
-          return trap(2u, inst);
+          return trap(2u, raw_inst);
         if (csr_addr == 0x344u)
-          res.mmio_sync = true; // mip reflects async timer_irq
+          res.mmio_sync = true;
         const uint32_t src = (funct3 & 4u) ? uint32_t(rs1) : v1;
         uint32_t next_csr = csr_val;
         if (op == 1u) next_csr = src;
@@ -341,12 +409,12 @@ public:
           write_csr(csr_addr, next_csr);
         commit_rd(rd, csr_val);
       } else {
-        return trap(2u, inst);
+        return trap(2u, raw_inst);
       }
       break;
     }
     default:
-      return trap(2u, inst);
+      return trap(2u, raw_inst);
     }
 
     pc = next_pc;
@@ -354,6 +422,11 @@ public:
   }
 
 private:
+  uint16_t read_half_raw(uint32_t addr) const {
+    uint32_t w = read_word_raw(addr & ~3u);
+    return (addr & 2u) ? static_cast<uint16_t>(w >> 16) : static_cast<uint16_t>(w & 0xffffu);
+  }
+
   uint32_t read_word_raw(uint32_t addr) const {
     if (addr >= MEM_BASE && addr < MEM_BASE + MEM_SIZE)
       return mem[(addr - MEM_BASE) >> 2];
@@ -370,10 +443,121 @@ private:
     if (mask & 8u) slot = (slot & 0x00ffffffu) | (wdata & 0xff000000u);
   }
 
+  static uint32_t expand_rvc(uint16_t c, bool &illegal) {
+    illegal = false;
+    const uint32_t op    = c & 3u;
+    const uint32_t f3    = (c >> 13) & 7u;
+    const uint32_t rd    = (c >> 7) & 31u;
+    const uint32_t rs2   = (c >> 2) & 31u;
+    const uint32_t rdp   = 8u | ((c >> 2) & 7u);
+    const uint32_t rs1p  = 8u | ((c >> 7) & 7u);
+    const uint32_t rs2p  = 8u | ((c >> 2) & 7u);
+    auto b = [&](unsigned bit) -> uint32_t { return (c >> bit) & 1u; };
+    auto bits = [&](unsigned hi, unsigned lo) -> uint32_t {
+      return (c >> lo) & ((1u << (hi - lo + 1u)) - 1u);
+    };
+
+    const uint32_t imm_ci = ((b(12) ? 0x3fu : 0u) << 6) | (b(12) << 5) | bits(6, 2);
+    const uint32_t cj10_1 = (b(8) << 9) | (bits(10, 9) << 7) | (b(6) << 6) |
+                            (b(7) << 5) | (b(2) << 4) | (b(11) << 3) | bits(5, 3);
+    const uint32_t cj_s   = b(12);
+    const uint32_t cj_base = (cj_s << 31) | (cj10_1 << 21) | (cj_s << 20) |
+                             ((cj_s ? 0xffu : 0u) << 12) | 0x6fu;
+
+    if (op == 0u) {
+      if (f3 == 0u) { // C.ADDI4SPN
+        if (bits(12, 5) == 0u) { illegal = true; return 0u; }
+        uint32_t imm = (bits(10, 7) << 6) | (bits(12, 11) << 4) | (b(5) << 3) | (b(6) << 2);
+        return (imm << 20) | (2u << 15) | (rdp << 7) | 0x13u;
+      } else if (f3 == 2u) { // C.LW
+        uint32_t imm = (b(5) << 6) | (bits(12, 10) << 3) | (b(6) << 2);
+        return (imm << 20) | (rs1p << 15) | (2u << 12) | (rdp << 7) | 0x03u;
+      } else if (f3 == 6u) { // C.SW
+        uint32_t imm = (b(5) << 6) | (bits(12, 10) << 3) | (b(6) << 2);
+        return ((imm >> 5) << 25) | (rs2p << 20) | (rs1p << 15) | (2u << 12) | ((imm & 31u) << 7) | 0x23u;
+      }
+      illegal = true; return 0u;
+    } else if (op == 1u) {
+      switch (f3) {
+      case 0u: return (imm_ci << 20) | (rd << 15) | (rd << 7) | 0x13u; // C.ADDI / C.NOP
+      case 1u: return cj_base | (1u << 7);                             // C.JAL
+      case 2u: return (imm_ci << 20) | (rd << 7) | 0x13u;              // C.LI
+      case 3u: {
+        if ((b(12) == 0u) && (bits(6, 2) == 0u)) { illegal = true; return 0u; }
+        if (rd == 2u) {
+          uint32_t imm = ((b(12) ? 7u : 0u) << 9) | (bits(4, 3) << 7) | (b(5) << 6) |
+                         (b(2) << 5) | (b(6) << 4);
+          return (imm << 20) | (2u << 15) | (2u << 7) | 0x13u;
+        }
+        uint32_t imm20 = ((b(12) ? 0x7fffu : 0u) << 5) | bits(6, 2);
+        return (imm20 << 12) | (rd << 7) | 0x37u;
+      }
+      case 4u: {
+        uint32_t sub = bits(11, 10);
+        if (sub == 0u) {
+          if (b(12)) { illegal = true; return 0u; }
+          return (bits(6, 2) << 20) | (rs1p << 15) | (5u << 12) | (rs1p << 7) | 0x13u;
+        } else if (sub == 1u) {
+          if (b(12)) { illegal = true; return 0u; }
+          return (0x20u << 25) | (bits(6, 2) << 20) | (rs1p << 15) | (5u << 12) | (rs1p << 7) | 0x13u;
+        } else if (sub == 2u) {
+          return (imm_ci << 20) | (rs1p << 15) | (7u << 12) | (rs1p << 7) | 0x13u;
+        } else {
+          if (b(12)) { illegal = true; return 0u; }
+          uint32_t aop = bits(6, 5);
+          if (aop == 0u) return (0x20u << 25) | (rs2p << 20) | (rs1p << 15) | (rs1p << 7) | 0x33u;
+          if (aop == 1u) return (rs2p << 20) | (rs1p << 15) | (4u << 12) | (rs1p << 7) | 0x33u;
+          if (aop == 2u) return (rs2p << 20) | (rs1p << 15) | (6u << 12) | (rs1p << 7) | 0x33u;
+          return (rs2p << 20) | (rs1p << 15) | (7u << 12) | (rs1p << 7) | 0x33u;
+        }
+      }
+      case 5u: return cj_base; // C.J
+      case 6u:
+      case 7u: { // C.BEQZ / C.BNEZ
+        uint32_t s = b(12);
+        uint32_t i10_5 = ((s ? 7u : 0u) << 3) | (bits(6, 5) << 1) | b(2);
+        uint32_t i4_1  = (bits(11, 10) << 2) | bits(4, 3);
+        uint32_t bf3   = (f3 == 6u) ? 0u : 1u;
+        return (s << 31) | (i10_5 << 25) | (rs1p << 15) | (bf3 << 12) | (i4_1 << 8) | (s << 7) | 0x63u;
+      }
+      default: illegal = true; return 0u;
+      }
+    } else if (op == 2u) {
+      if (f3 == 0u) { // C.SLLI
+        if (b(12)) { illegal = true; return 0u; }
+        return (bits(6, 2) << 20) | (rd << 15) | (1u << 12) | (rd << 7) | 0x13u;
+      } else if (f3 == 2u) { // C.LWSP
+        if (rd == 0u) { illegal = true; return 0u; }
+        uint32_t imm = (bits(3, 2) << 6) | (b(12) << 5) | (bits(6, 4) << 2);
+        return (imm << 20) | (2u << 15) | (2u << 12) | (rd << 7) | 0x03u;
+      } else if (f3 == 4u) {
+        if (!b(12)) {
+          if (rs2 == 0u) {
+            if (rd == 0u) { illegal = true; return 0u; }
+            return (rd << 15) | 0x67u; // C.JR
+          }
+          return (rs2 << 20) | (rd << 7) | 0x33u; // C.MV
+        } else {
+          if (rs2 == 0u) {
+            if (rd == 0u) return 0x00100073u; // C.EBREAK
+            return (rd << 15) | (1u << 7) | 0x67u; // C.JALR
+          }
+          return (rs2 << 20) | (rd << 15) | (rd << 7) | 0x33u; // C.ADD
+        }
+      } else if (f3 == 6u) { // C.SWSP
+        uint32_t imm = (bits(8, 7) << 6) | (bits(12, 9) << 2);
+        return ((imm >> 5) << 25) | (rs2 << 20) | (2u << 15) | (2u << 12) | ((imm & 31u) << 7) | 0x23u;
+      }
+      illegal = true; return 0u;
+    }
+    illegal = true;
+    return 0u;
+  }
+
   bool read_csr(uint32_t addr, uint32_t &out) const {
     switch (addr) {
     case 0x300u: out = mstatus; return true;
-    case 0x301u: out = 0x40001100u; return true;
+    case 0x301u: out = 0x40001105u; return true;
     case 0x304u: out = mie; return true;
     case 0x305u: out = mtvec; return true;
     case 0x340u: out = mscratch; return true;
@@ -395,7 +579,7 @@ private:
     case 0x304u: mie      = val & 0x00000080u; break;
     case 0x305u: mtvec    = val & ~3u; break;
     case 0x340u: mscratch = val; break;
-    case 0x341u: mepc     = val & ~3u; break;
+    case 0x341u: mepc     = val & ~1u; break;
     case 0x342u: mcause   = val; break;
     case 0x343u: mtval    = val; break;
     default: break;

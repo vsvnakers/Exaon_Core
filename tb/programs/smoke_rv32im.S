@@ -200,10 +200,13 @@ func_add:
     li   a0, 42
     ret
 
+    .option push
+    .option norvc
     .balign 4
 smc_slot:
     addi a0, x0, 11
     ret
+    .option pop
 
     .balign 4
 timer_trap:

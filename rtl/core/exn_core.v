@@ -52,27 +52,37 @@ module exn_core #(
     output        bready,
     input  [1:0]  bresp
 );
-    localparam [1:0] MEM_REQ = 2'd0, MEM_WAIT = 2'd1, MEM_DONE = 2'd2;
+    localparam [2:0] MEM_DONE        = 3'd0,
+                     MEM_REQ         = 3'd1,
+                     MEM_WAIT        = 3'd2,
+                     MEM_AMO_RD_REQ  = 3'd3,
+                     MEM_AMO_RD_WAIT = 3'd4,
+                     MEM_AMO_WR_REQ  = 3'd5,
+                     MEM_AMO_WR_WAIT = 3'd6;
 
-    reg [31:0] fetch_pc;
-    reg        fetch_pending, fetch_drop;
-    reg [31:0] if_pc, if_pred_target;
-    reg        if_pred_taken;
     reg        id_valid, ex_valid, mem_valid, wb_valid;
-    reg [31:0] id_pc, id_inst, id_pred_target;
-    reg        id_pred_taken;
-    reg [31:0] ex_pc, ex_inst, ex_rs1, ex_rs2, ex_pred_target;
-    reg        ex_pred_taken;
-    reg [31:0] mem_pc, mem_inst, mem_addr, mem_result;
+    reg [31:0] id_pc, id_inst, id_raw_inst, id_pred_target, id_fault_addr;
+    reg        id_is_rvc, id_rvc_illegal, id_pred_taken;
+    reg [1:0]  id_fault;
+    reg [31:0] ex_pc, ex_inst, ex_raw_inst, ex_rs1, ex_rs2, ex_pred_target, ex_fault_addr;
+    reg        ex_is_rvc, ex_rvc_illegal, ex_pred_taken;
+    reg [1:0]  ex_fault;
+    reg [31:0] mem_pc, mem_inst, mem_addr, mem_result, mem_amo_src2, mem_amo_wdata;
     wire [31:0] mem_rs2 = mem_result;
     reg [4:0]  mem_rd, wb_rd;
-    reg        mem_regwrite, mem_read, mem_write, mem_serial_q, mem_ebreak_q;
+    reg [4:0]  mem_amo_op;
+    reg        mem_regwrite, mem_read, mem_write, mem_is_lr, mem_is_sc;
+    reg        mem_serial_q, mem_ebreak_q;
     reg [2:0]  mem_size;
-    reg [1:0]  mem_phase;
+    reg [2:0]  mem_phase;
     reg [31:0] wb_pc, wb_inst, wb_result;
     reg        wb_regwrite, wb_serial_q, wb_ebreak_q;
     reg        muldiv_started, muldiv_ready;
     reg        fence_done;
+
+    // RV32A LR/SC single-hart reservation register
+    reg        lr_valid;
+    reg [31:2] lr_addr;
 
     wire [31:0] rf_rs1, rf_rs2, ex_imm;
     wire [31:0] ex_alu, ex_result, ex_op1, ex_op2;
@@ -80,7 +90,17 @@ module exn_core #(
     wire [31:0] id_rs1_value, id_rs2_value;
     wire [31:0] ifu_rdata, lsu_rdata;
     wire [1:0]  ifu_resp, lsu_resp;
-    wire        ifu_req_ready, ifu_resp_valid, lsu_req_ready, lsu_resp_valid;
+    wire        ifu_req_valid, ifu_req_ready, ifu_resp_valid, ifu_resp_ready;
+    wire [31:0] ifu_req_addr;
+    wire        lsu_req_ready, lsu_resp_valid;
+    wire        fetch_out_valid, fetch_out_is_rvc, fetch_out_rvc_illegal, fetch_out_pred_taken;
+    wire [31:0] fetch_out_pc, fetch_out_inst, fetch_out_raw_inst, fetch_out_pred_target, fetch_out_fault_addr;
+    wire [1:0]  fetch_out_fault;
+    wire        fetch_pending;
+    wire [31:0] fetch_issue_pc;
+    wire [30:0] bpu_pred_pc_hw;
+    wire        bpu_pred_taken;
+    wire [31:0] bpu_pred_target;
     wire        mem_ifu_req_valid, mem_ifu_req_ready, mem_ifu_resp_valid, mem_ifu_resp_last;
     wire [31:0] mem_ifu_addr, mem_ifu_rdata;
     wire [7:0]  mem_ifu_len;
@@ -107,14 +127,29 @@ module exn_core #(
     wire [1:0]  arb_rresp, arb_bresp;
     wire        timer_irq, irq_pending;
     wire        ex_jump, ex_regwrite, ex_read, ex_write;
-    wire        ex_srca, ex_srcb, ex_csr, ex_mext, ex_mret, ex_ecall;
+    wire        ex_srca, ex_srcb, ex_csr, ex_mext, ex_amo, ex_mret, ex_ecall;
     wire [2:0]  ex_size, ex_branch;
     wire [3:0]  ex_aluctrl;
     wire [1:0]  ex_mux, ex_csrop;
     wire        ex_branch_taken, muldiv_done, csr_valid;
     wire [31:0] muldiv_result;
-    wire        bpu_pred_taken;
-    wire [31:0] bpu_pred_target;
+    wire [31:0] amo_alu_out;
+
+    function automatic legal_amo(input [4:0] funct5, input [4:0] rs2_f, input [2:0] funct3);
+        begin
+            if (funct3 != 3'b010) begin
+                legal_amo = 1'b0;
+            end else begin
+                case (funct5)
+                    5'b00010: legal_amo = (rs2_f == 5'd0); // LR.W requires rs2 == 0
+                    5'b00011, 5'b00001, 5'b00000, 5'b00100,
+                    5'b01100, 5'b01000, 5'b10000, 5'b10100,
+                    5'b11000, 5'b11100: legal_amo = 1'b1;
+                    default: legal_amo = 1'b0;
+                endcase
+            end
+        end
+    endfunction
 
     function automatic legal_encoding(input [31:0] inst);
         begin
@@ -126,6 +161,7 @@ module exn_core #(
                                         (inst[14:12] == 3'd2) || (inst[14:12] == 3'd4) ||
                                         (inst[14:12] == 3'd5);
                 7'h23: legal_encoding = (inst[14:12] <= 3'd2);
+                7'h2f: legal_encoding = legal_amo(inst[31:27], inst[24:20], inst[14:12]);
                 7'h33: legal_encoding = (inst[31:25] == 7'd0) || (inst[31:25] == 7'd1) ||
                                         ((inst[31:25] == 7'h20) &&
                                          ((inst[14:12] == 3'd0) || (inst[14:12] == 3'd5)));
@@ -147,10 +183,12 @@ module exn_core #(
     wire [4:0] ex_rd      = ex_inst[11:7];
     wire id_uses_rs1 = (id_inst[6:0] == 7'h33) || (id_inst[6:0] == 7'h13) ||
                        (id_inst[6:0] == 7'h03) || (id_inst[6:0] == 7'h23) ||
-                       (id_inst[6:0] == 7'h63) || (id_inst[6:0] == 7'h67) ||
+                       (id_inst[6:0] == 7'h2f) || (id_inst[6:0] == 7'h63) ||
+                       (id_inst[6:0] == 7'h67) ||
                        ((id_inst[6:0] == 7'h73) && (id_inst[14:12] != 3'd0) && !id_inst[14]);
     wire id_uses_rs2 = (id_inst[6:0] == 7'h33) || (id_inst[6:0] == 7'h23) ||
-                       (id_inst[6:0] == 7'h63);
+                       (id_inst[6:0] == 7'h63) ||
+                       ((id_inst[6:0] == 7'h2f) && (id_inst[31:27] != 5'b00010));
 
     wire id_serial   = (id_inst[6:0] == 7'h73) || (id_inst[6:0] == 7'h0f);
     wire ex_serial   = (ex_inst[6:0] == 7'h73) || (ex_inst[6:0] == 7'h0f);
@@ -165,42 +203,74 @@ module exn_core #(
     wire ex_is_call     = ((ex_inst[6:0] == 7'h6f) || (ex_inst[6:0] == 7'h67)) && ex_rd_link;
     wire ex_is_ret      = (ex_inst[6:0] == 7'h67) && !ex_rd_link && ex_rs1_link;
 
-    wire ex_fence       = (ex_inst[6:0] == 7'h0f);
+    wire ex_fence         = (ex_inst[6:0] == 7'h0f);
+    wire ex_amo_is_lr     = ex_amo && (ex_inst[31:27] == 5'b00010);
+    wire ex_amo_is_sc     = ex_amo && (ex_inst[31:27] == 5'b00011);
     wire dcache_flush_req = ex_valid && ex_fence && !ex_exception && !fence_done;
 
-    wire ex_ready_value = (!ex_mext || muldiv_ready || muldiv_done) && (!ex_fence || fence_done);
-    wire mem_lsu_hit_now   = mem_valid && (mem_phase == MEM_REQ) && lsu_req_ready && lsu_resp_valid;
-    wire mem_lsu_wait_done = mem_valid && (mem_phase == MEM_WAIT) && lsu_resp_valid;
-    wire mem_transfer      = mem_valid && ((mem_phase == MEM_DONE) || mem_lsu_hit_now || mem_lsu_wait_done);
-    wire mem_ready         = !mem_valid || mem_transfer;
-    wire ex_transfer    = ex_valid && !ex_exception && ex_ready_value && mem_ready &&
-                          (!ex_serial || !fetch_pending);
+    // MEM stage D-Cache / AMO control
+    wire sc_reserved       = lr_valid && (lr_addr == mem_addr[31:2]);
+    wire mem_sc_fail_now   = mem_valid && (mem_phase == MEM_REQ) && mem_is_sc && !sc_reserved;
+    wire mem_dcache_req    = mem_valid && (
+                               ((mem_phase == MEM_REQ) && (!mem_is_sc || sc_reserved)) ||
+                               (mem_phase == MEM_AMO_RD_REQ) ||
+                               (mem_phase == MEM_AMO_WR_REQ)
+                             );
+    wire mem_dcache_write  = (mem_phase == MEM_AMO_WR_REQ) ? 1'b1 :
+                             (mem_phase == MEM_AMO_RD_REQ) ? 1'b0 : mem_write;
+    wire [31:0] mem_dcache_wdata = (mem_phase == MEM_AMO_WR_REQ) ? mem_amo_wdata : store_data;
+    wire [3:0]  mem_dcache_wstrb = (mem_phase == MEM_AMO_WR_REQ) ? 4'b1111       : store_mask;
+
+    wire mem_lsu_hit_now    = mem_valid && (mem_phase == MEM_REQ) && (!mem_is_sc || sc_reserved) &&
+                              lsu_req_ready && lsu_resp_valid;
+    wire mem_lsu_wait_done  = mem_valid && (mem_phase == MEM_WAIT) && lsu_resp_valid;
+    wire mem_amo_rd_done    = mem_valid && (
+                                ((mem_phase == MEM_AMO_RD_REQ) && lsu_req_ready && lsu_resp_valid) ||
+                                ((mem_phase == MEM_AMO_RD_WAIT) && lsu_resp_valid)
+                              );
+    wire mem_amo_wr_done    = mem_valid && (
+                                ((mem_phase == MEM_AMO_WR_REQ) && lsu_req_ready && lsu_resp_valid) ||
+                                ((mem_phase == MEM_AMO_WR_WAIT) && lsu_resp_valid)
+                              );
+
+    wire mem_transfer       = mem_valid && ((mem_phase == MEM_DONE) || mem_sc_fail_now ||
+                                            mem_lsu_hit_now || mem_lsu_wait_done || mem_amo_wr_done);
+    wire mem_ready          = !mem_valid || mem_transfer;
+
+    wire ex_ready_value     = (!ex_mext || muldiv_ready || muldiv_done) && (!ex_fence || fence_done);
+    wire ex_transfer        = ex_valid && !ex_exception && ex_ready_value && mem_ready &&
+                              (!ex_serial || !fetch_pending);
     wire ex_actual_taken    = ex_branch_taken || ex_jump;
     wire [31:0] ex_actual_target = ex_mret ? mepc_out :
                                    ((ex_inst[6:0] == 7'h67) ? {ex_alu[31:1], 1'b0} : ex_alu);
-    wire [31:0] ex_fallthrough   = ex_pc + 32'd4;
+    wire [31:0] ex_fallthrough   = ex_pc + (ex_is_rvc ? 32'd2 : 32'd4);
     wire ex_mispredict      = (ex_actual_taken != ex_pred_taken) ||
                               (ex_actual_taken && (ex_actual_target != ex_pred_target));
     wire redirect           = ex_transfer && ex_mispredict;
     wire [31:0] redirect_pc = ex_actual_taken ? ex_actual_target : ex_fallthrough;
 
-    // Alignment fast path uses only the low 2-bit address adder.
+    // Alignment & exception checks (IALIGN=16 with RV32C: 2-byte targets are legal)
     wire [1:0] ex_addr_low      = ex_op1[1:0] + ex_imm[1:0];
     wire       csr_write_intent = (ex_csrop == 2'b01) || (ex_inst[19:15] != 5'd0);
-    wire       ex_illegal       = !legal_encoding(ex_inst) ||
-                                  (ex_csr && (!csr_valid ||
-                                   ((ex_inst[31:30] == 2'b11) && csr_write_intent)));
-    wire       ex_bad_target    = (ex_branch_taken || ex_jump) &&
-                                  !ex_mret && !ex_ecall && ex_addr_low[1];
-    wire       ex_bad_data      = (ex_read || ex_write) &&
-                                  ((((ex_size == 3'd1) || (ex_size == 3'd5)) && ex_addr_low[0]) ||
-                                   ((ex_size == 3'd2) && (ex_addr_low != 2'b00)));
-    wire       ex_exception     = ex_illegal || ex_bad_target || ex_bad_data || ex_ecall;
-    wire [31:0] exception_cause = ex_illegal    ? 32'd2 :
-                                  ex_bad_target ? 32'd0 :
-                                  ex_bad_data   ? (ex_write ? 32'd6 : 32'd4) : 32'd11;
-    wire [31:0] exception_tval  = ex_illegal    ? ex_inst :
-                                  ex_bad_target ? ex_actual_target :
+    wire       ex_inst_pf       = (ex_fault == 2'b01);
+    wire       ex_illegal       = !ex_inst_pf && (
+                                    ex_rvc_illegal || !legal_encoding(ex_inst) ||
+                                    (ex_csr && (!csr_valid ||
+                                     ((ex_inst[31:30] == 2'b11) && csr_write_intent)))
+                                  );
+    wire       ex_bad_data      = !ex_inst_pf && !ex_illegal && (
+                                    ((ex_read || ex_write) &&
+                                      ((((ex_size == 3'd1) || (ex_size == 3'd5)) && ex_addr_low[0]) ||
+                                       ((ex_size == 3'd2) && (ex_addr_low != 2'b00)))) ||
+                                    (ex_amo && (ex_rs1[1:0] != 2'b00))
+                                  );
+    wire       ex_exception     = ex_inst_pf || ex_illegal || ex_bad_data || ex_ecall;
+    wire [31:0] exception_cause = ex_inst_pf    ? 32'd12 :
+                                  ex_illegal    ? 32'd2 :
+                                  ex_bad_data   ? ((ex_write || (ex_amo && !ex_amo_is_lr)) ? 32'd6 : 32'd4) :
+                                                  32'd11;
+    wire [31:0] exception_tval  = ex_inst_pf    ? ex_fault_addr :
+                                  ex_illegal    ? ex_raw_inst :
                                   ex_bad_data   ? ex_alu : 32'b0;
 
     wire ex_trap_take = ex_valid && ex_exception && !mem_valid && !wb_valid && !fetch_pending;
@@ -209,7 +279,7 @@ module exn_core #(
                         !ex_valid && !mem_valid && !wb_valid;
 
     wire ex_forward    = ex_valid && !ex_exception && ex_regwrite && (ex_rd != 5'd0) &&
-                         !ex_read && ex_ready_value;
+                         !ex_read && !ex_amo && ex_ready_value;
     wire mem_forward   = mem_valid && mem_regwrite && (mem_rd != 5'd0) && (mem_phase == MEM_DONE);
     wire wb_forward    = wb_valid && wb_regwrite && (wb_rd != 5'd0);
     wire rs1_ex_match  = id_uses_rs1 && (id_rs1_idx != 5'd0) && ex_valid && ex_regwrite && (id_rs1_idx == ex_rd);
@@ -224,14 +294,14 @@ module exn_core #(
                          (!id_serial || (!ex_valid && !mem_valid && !wb_valid));
     wire serial_enter   = id_advance && id_serial;
     wire redirect_any   = serial_enter || redirect || irq_take || ex_trap_take;
-    wire ifu_resp_ready = fetch_drop || !id_valid || id_advance || redirect_any ||
+    wire [31:0] ext_redirect_pc = ex_trap_take ? mtvec_out :
+                                  irq_take     ? mtvec_out :
+                                  redirect     ? redirect_pc :
+                                                 (id_pc + (id_is_rvc ? 32'd2 : 32'd4));
+
+    wire if_hold_fetch  = (id_valid && id_serial) || serial_busy || irq_pending ||
                           (ex_valid && ex_exception);
-    wire ifu_resp_fire  = ifu_resp_valid && ifu_resp_ready;
-    wire ifu_slot_free  = !fetch_pending || (ifu_resp_fire && !fetch_drop);
-    wire ifu_req_valid  = ifu_slot_free && !fetch_drop &&
-                          (!id_valid || !id_serial) && !serial_busy &&
-                          !irq_pending && !redirect_any && !(ex_valid && ex_exception);
-    wire ifu_accept     = ifu_req_valid && ifu_req_ready;
+    wire if_out_ready   = (!id_valid || id_advance) && !if_hold_fetch && !redirect_any;
 
     assign id_rs1_value = (rs1_ex_match && ex_forward)    ? ex_result :
                           (rs1_mem_match && mem_forward)  ? mem_result :
@@ -243,9 +313,9 @@ module exn_core #(
     assign ex_op1    = ex_srca ? ex_rs1 : ex_pc;
     assign ex_op2    = ex_srcb ? ex_imm : ex_rs2;
     assign ex_result = ex_mext          ? muldiv_result :
-                       (ex_mux == 2'b10) ? (ex_pc + 32'd4) :
+                       (ex_mux == 2'b10) ? ex_fallthrough :
                        (ex_mux == 2'b11) ? csr_rdata : ex_alu;
-    assign debug_pc  = fetch_pc;
+    assign debug_pc  = fetch_issue_pc;
 
     wire [31:0] shifted_load = lsu_rdata >> ({3'b000, mem_addr[1:0]} << 3);
     wire [31:0] load_result  = (mem_size == 3'b000) ? {{24{shifted_load[7]}},  shifted_load[7:0]} :
@@ -259,34 +329,50 @@ module exn_core #(
     wire [2:0]  access_size  = ((mem_size == 3'b000) || (mem_size == 3'b100)) ? 3'd0 :
                                ((mem_size == 3'b001) || (mem_size == 3'b101)) ? 3'd1 : 3'd2;
 
+    wire [31:0] mem_wb_result = mem_sc_fail_now ? 32'd1 :
+                                (mem_is_sc && (mem_lsu_hit_now || mem_lsu_wait_done)) ? 32'd0 :
+                                (mem_read && (mem_lsu_hit_now || mem_lsu_wait_done))  ? load_result :
+                                mem_result;
+
+    wire store_commit_pulse = mem_valid && (
+                                ((mem_phase == MEM_REQ) && mem_write && (!mem_is_sc || sc_reserved) && lsu_req_ready) ||
+                                ((mem_phase == MEM_AMO_WR_REQ) && lsu_req_ready)
+                              );
+
     always @(posedge clk) begin
         if (rst) begin
-            fetch_pc       <= RESET_PC;
-            fetch_pending  <= 1'b0;
-            fetch_drop     <= 1'b0;
-            if_pc          <= 32'b0; if_pred_taken <= 1'b0; if_pred_target <= 32'b0;
             id_valid       <= 1'b0;
             ex_valid       <= 1'b0;
             mem_valid      <= 1'b0;
             wb_valid       <= 1'b0;
-            id_pc          <= 32'b0; id_inst <= 32'b0; id_pred_taken <= 1'b0; id_pred_target <= 32'b0;
-            ex_pc          <= 32'b0; ex_inst <= 32'b0; ex_rs1 <= 32'b0; ex_rs2 <= 32'b0;
-            ex_pred_taken  <= 1'b0; ex_pred_target <= 32'b0;
-            mem_pc         <= 32'b0; mem_inst <= 32'b0; mem_addr <= 32'b0; mem_result <= 32'b0; mem_rd <= 5'd0;
-            mem_regwrite   <= 1'b0; mem_read <= 1'b0; mem_write <= 1'b0;
-            mem_serial_q   <= 1'b0; mem_ebreak_q <= 1'b0;
-            mem_size       <= 3'd0; mem_phase <= MEM_DONE;
+            id_pc          <= 32'b0; id_inst <= 32'b0; id_raw_inst <= 32'b0;
+            id_is_rvc      <= 1'b0;  id_rvc_illegal <= 1'b0;
+            id_pred_taken  <= 1'b0;  id_pred_target <= 32'b0;
+            id_fault       <= 2'b00; id_fault_addr <= 32'b0;
+            ex_pc          <= 32'b0; ex_inst <= 32'b0; ex_raw_inst <= 32'b0;
+            ex_rs1         <= 32'b0; ex_rs2 <= 32'b0;
+            ex_is_rvc      <= 1'b0;  ex_rvc_illegal <= 1'b0;
+            ex_pred_taken  <= 1'b0;  ex_pred_target <= 32'b0;
+            ex_fault       <= 2'b00; ex_fault_addr <= 32'b0;
+            mem_pc         <= 32'b0; mem_inst <= 32'b0; mem_addr <= 32'b0;
+            mem_result     <= 32'b0; mem_amo_src2 <= 32'b0; mem_amo_wdata <= 32'b0;
+            mem_rd         <= 5'd0;  mem_amo_op <= 5'd0;
+            mem_regwrite   <= 1'b0;  mem_read <= 1'b0; mem_write <= 1'b0;
+            mem_is_lr      <= 1'b0;  mem_is_sc <= 1'b0;
+            mem_serial_q   <= 1'b0;  mem_ebreak_q <= 1'b0;
+            mem_size       <= 3'd0;  mem_phase <= MEM_DONE;
             wb_pc          <= 32'b0; wb_inst <= 32'b0; wb_result <= 32'b0; wb_rd <= 5'd0;
-            wb_regwrite    <= 1'b0; wb_serial_q <= 1'b0; wb_ebreak_q <= 1'b0;
-            retire_valid   <= 1'b0; retire_ebreak <= 1'b0;
+            wb_regwrite    <= 1'b0;  wb_serial_q <= 1'b0; wb_ebreak_q <= 1'b0;
+            retire_valid   <= 1'b0;  retire_ebreak <= 1'b0;
             retire_pc      <= 32'b0; retire_inst <= 32'b0;
-            retire_wen     <= 1'b0; retire_rd <= 5'd0; retire_wdata <= 32'b0;
-            retire_trap    <= 1'b0; retire_irq <= 1'b0;
+            retire_wen     <= 1'b0;  retire_rd <= 5'd0; retire_wdata <= 32'b0;
+            retire_trap    <= 1'b0;  retire_irq <= 1'b0;
             retire_trap_pc <= 32'b0; retire_trap_cause <= 32'b0;
             bus_fault      <= 1'b0;
             perf_branch_resolved <= 1'b0; perf_branch_mispred <= 1'b0;
-            muldiv_started <= 1'b0; muldiv_ready <= 1'b0;
+            muldiv_started <= 1'b0;  muldiv_ready <= 1'b0;
             fence_done     <= 1'b0;
+            lr_valid       <= 1'b0;  lr_addr <= 30'b0;
         end else begin
             retire_valid  <= wb_valid;
             retire_ebreak <= wb_valid && wb_ebreak_q;
@@ -300,42 +386,97 @@ module exn_core #(
             retire_trap <= ex_trap_take || irq_take;
             retire_irq  <= irq_take;
             if (ex_trap_take || irq_take) begin
-                retire_trap_pc    <= irq_take ? fetch_pc : ex_pc;
+                retire_trap_pc    <= irq_take ? fetch_issue_pc : ex_pc;
                 retire_trap_cause <= irq_take ? 32'h8000_0007 : exception_cause;
             end
             perf_branch_resolved <= ex_transfer && ex_is_ctrl;
             perf_branch_mispred  <= ex_transfer && ex_is_ctrl && ex_mispredict;
 
+            if (ex_valid && (ex_fault == 2'b10))
+                bus_fault <= 1'b1;
+
+            // LR/SC reservation tracking
+            if (ex_trap_take || irq_take || (ex_transfer && ex_mret)) begin
+                lr_valid <= 1'b0;
+            end else if (mem_valid && mem_is_lr && (mem_lsu_hit_now || mem_lsu_wait_done)) begin
+                lr_valid <= 1'b1;
+                lr_addr  <= mem_addr[31:2];
+            end else if (mem_valid && mem_is_sc && (mem_sc_fail_now || mem_lsu_hit_now || mem_lsu_wait_done)) begin
+                lr_valid <= 1'b0;
+            end else if (store_commit_pulse && lr_valid && (mem_addr[31:2] == lr_addr)) begin
+                lr_valid <= 1'b0;
+            end
+
             wb_valid <= mem_transfer;
             if (mem_transfer) begin
                 wb_pc       <= mem_pc;
                 wb_inst     <= mem_inst;
-                wb_result   <= (mem_read && (mem_lsu_hit_now || mem_lsu_wait_done)) ? load_result : mem_result;
+                wb_result   <= mem_wb_result;
                 wb_rd       <= mem_rd;
                 wb_regwrite <= mem_regwrite;
                 wb_serial_q <= mem_serial_q;
                 wb_ebreak_q <= mem_ebreak_q;
-                if ((mem_lsu_hit_now || mem_lsu_wait_done) && (lsu_resp != 2'b00))
+                if ((mem_lsu_hit_now || mem_lsu_wait_done || mem_amo_wr_done) && (lsu_resp != 2'b00))
                     bus_fault <= 1'b1;
             end
 
-            if (mem_valid && (mem_phase == MEM_REQ) && lsu_req_ready && !lsu_resp_valid)
-                mem_phase <= MEM_WAIT;
+            // MEM phase FSM
+            if (mem_valid) begin
+                case (mem_phase)
+                    MEM_REQ: begin
+                        if ((!mem_is_sc || sc_reserved) && lsu_req_ready && !lsu_resp_valid)
+                            mem_phase <= MEM_WAIT;
+                    end
+                    MEM_AMO_RD_REQ: begin
+                        if (mem_amo_rd_done) begin
+                            mem_result    <= lsu_rdata;
+                            mem_amo_wdata <= amo_alu_out;
+                            mem_phase     <= MEM_AMO_WR_REQ;
+                            if (lsu_resp != 2'b00) bus_fault <= 1'b1;
+                        end else if (lsu_req_ready) begin
+                            mem_phase <= MEM_AMO_RD_WAIT;
+                        end
+                    end
+                    MEM_AMO_RD_WAIT: begin
+                        if (mem_amo_rd_done) begin
+                            mem_result    <= lsu_rdata;
+                            mem_amo_wdata <= amo_alu_out;
+                            mem_phase     <= MEM_AMO_WR_REQ;
+                            if (lsu_resp != 2'b00) bus_fault <= 1'b1;
+                        end
+                    end
+                    MEM_AMO_WR_REQ: begin
+                        if (lsu_req_ready && !lsu_resp_valid)
+                            mem_phase <= MEM_AMO_WR_WAIT;
+                    end
+                    default: ;
+                endcase
+            end
+
             if (mem_ready) begin
                 mem_valid <= ex_transfer;
                 if (ex_transfer) begin
                     mem_pc       <= ex_pc;
-                    mem_inst     <= ex_inst;
+                    mem_inst     <= ex_raw_inst;
                     mem_addr     <= ex_alu;
-                    mem_result   <= ex_write ? ex_rs2 : ex_result;
+                    mem_result   <= (ex_write || ex_amo_is_sc) ? ex_rs2 : ex_result;
+                    mem_amo_src2 <= ex_rs2;
+                    mem_amo_op   <= ex_inst[31:27];
                     mem_rd       <= ex_rd;
                     mem_regwrite <= ex_regwrite;
-                    mem_read     <= ex_read;
-                    mem_write    <= ex_write;
+                    mem_read     <= ex_read || ex_amo_is_lr;
+                    mem_write    <= ex_write || ex_amo_is_sc;
+                    mem_is_lr    <= ex_amo_is_lr;
+                    mem_is_sc    <= ex_amo_is_sc;
                     mem_serial_q <= ex_serial;
                     mem_ebreak_q <= (ex_inst == 32'h0010_0073);
                     mem_size     <= ex_size;
-                    mem_phase    <= (ex_read || ex_write) ? MEM_REQ : MEM_DONE;
+                    if (ex_amo && !ex_amo_is_lr && !ex_amo_is_sc)
+                        mem_phase <= MEM_AMO_RD_REQ;
+                    else if (ex_read || ex_write || ex_amo_is_lr || ex_amo_is_sc)
+                        mem_phase <= MEM_REQ;
+                    else
+                        mem_phase <= MEM_DONE;
                 end
             end
 
@@ -350,50 +491,69 @@ module exn_core #(
                 if (id_advance) begin
                     ex_pc          <= id_pc;
                     ex_inst        <= id_inst;
+                    ex_raw_inst    <= id_raw_inst;
+                    ex_is_rvc      <= id_is_rvc;
+                    ex_rvc_illegal <= id_rvc_illegal;
                     ex_rs1         <= id_rs1_value;
                     ex_rs2         <= id_rs2_value;
                     ex_pred_taken  <= id_pred_taken;
                     ex_pred_target <= id_pred_target;
+                    ex_fault       <= id_fault;
+                    ex_fault_addr  <= id_fault_addr;
                 end
             end
 
-            if (ifu_resp_fire) begin
-                fetch_pending <= ifu_accept;
-                fetch_drop    <= 1'b0;
-                if ((ifu_resp != 2'b00) && !fetch_drop && !redirect_any &&
-                    !(ex_valid && ex_exception))
-                    bus_fault <= 1'b1;
-            end else if (ifu_accept) begin
-                fetch_pending <= 1'b1;
-            end
-
             if (id_advance) id_valid <= 1'b0;
-            if (ifu_resp_fire && !fetch_drop && !redirect_any &&
-                !(ex_valid && ex_exception)) begin
+            if (fetch_out_valid && if_out_ready) begin
                 id_valid       <= 1'b1;
-                id_pc          <= if_pc;
-                id_inst        <= ifu_rdata;
-                id_pred_taken  <= if_pred_taken;
-                id_pred_target <= if_pred_target;
+                id_pc          <= fetch_out_pc;
+                id_inst        <= fetch_out_inst;
+                id_raw_inst    <= fetch_out_raw_inst;
+                id_is_rvc      <= fetch_out_is_rvc;
+                id_rvc_illegal <= fetch_out_rvc_illegal;
+                id_pred_taken  <= fetch_out_pred_taken;
+                id_pred_target <= fetch_out_pred_target;
+                id_fault       <= fetch_out_fault;
+                id_fault_addr  <= fetch_out_fault_addr;
             end
-
-            if (ifu_accept) begin
-                if_pc          <= fetch_pc;
-                if_pred_taken  <= bpu_pred_taken;
-                if_pred_target <= bpu_pred_target;
-                fetch_pc       <= bpu_pred_taken ? bpu_pred_target : (fetch_pc + 32'd4);
-            end
-
             if (redirect_any) begin
                 id_valid <= 1'b0;
-                if (fetch_pending && !ifu_resp_fire) fetch_drop <= 1'b1;
-                if (ex_trap_take)      fetch_pc <= mtvec_out;
-                else if (irq_take)     fetch_pc <= mtvec_out;
-                else if (redirect)     fetch_pc <= redirect_pc;
-                else if (serial_enter) fetch_pc <= id_pc + 32'd4;
             end
         end
     end
+
+    exn_ifetch #(
+        .RESET_PC (RESET_PC)
+    ) u_ifetch (
+        .clk             (clk),
+        .rst             (rst),
+        .hold_fetch      (if_hold_fetch),
+        .ext_redirect    (redirect_any),
+        .ext_redirect_pc (ext_redirect_pc),
+        .bpu_pred_pc_hw  (bpu_pred_pc_hw),
+        .bpu_pred_taken  (bpu_pred_taken),
+        .bpu_pred_target (bpu_pred_target),
+        .ic_req_valid    (ifu_req_valid),
+        .ic_req_ready    (ifu_req_ready),
+        .ic_req_addr     (ifu_req_addr),
+        .ic_resp_valid   (ifu_resp_valid),
+        .ic_resp_ready   (ifu_resp_ready),
+        .ic_resp_rdata   (ifu_rdata),
+        .ic_resp_err     ((ifu_resp != 2'b00) ? 2'b10 : 2'b00),
+        .out_valid       (fetch_out_valid),
+        .out_ready       (if_out_ready),
+        .out_pc          (fetch_out_pc),
+        .out_inst        (fetch_out_inst),
+        .out_raw_inst    (fetch_out_raw_inst),
+        .out_is_rvc      (fetch_out_is_rvc),
+        .out_rvc_illegal (fetch_out_rvc_illegal),
+        .out_pred_taken  (fetch_out_pred_taken),
+        .out_pred_target (fetch_out_pred_target),
+        .out_fault       (fetch_out_fault),
+        .out_fault_addr  (fetch_out_fault_addr),
+        .ic_pending_out  (fetch_pending),
+        .issue_pc_out    (fetch_issue_pc)
+    );
 
     exn_imm_gen u_imm_gen (
         .inst    (ex_inst),
@@ -415,8 +575,16 @@ module exn_core #(
         .is_csr    (ex_csr),
         .csr_op    (ex_csrop),
         .is_m_ext  (ex_mext),
+        .is_amo    (ex_amo),
         .is_mret   (ex_mret),
         .is_ecall  (ex_ecall)
+    );
+
+    exn_amo_alu u_amo_alu (
+        .amo_op   (mem_amo_op),
+        .old_val  (lsu_rdata),
+        .src2_val (mem_amo_src2),
+        .new_val  (amo_alu_out)
     );
 
     exn_regfile u_regfile (
@@ -472,7 +640,7 @@ module exn_core #(
         .take_exception  (ex_trap_take),
         .exception_cause (exception_cause),
         .exception_tval  (exception_tval),
-        .epc             (irq_take ? fetch_pc : ex_pc),
+        .epc             (irq_take ? fetch_issue_pc : ex_pc),
         .csr_rdata       (csr_rdata),
         .csr_valid       (csr_valid),
         .mepc_out        (mepc_out),
@@ -483,20 +651,21 @@ module exn_core #(
     exn_bpu #(
         .INDEX_BITS (5)
     ) u_bpu (
-        .clk             (clk),
-        .rst             (rst),
-        .flush           (fence_flush),
-        .pred_pc_word    (fetch_pc[31:2]),
-        .pred_taken      (bpu_pred_taken),
-        .pred_target     (bpu_pred_target),
-        .upd_valid       (ex_transfer && (ex_is_ctrl || ex_pred_taken)),
-        .upd_pc_word     (ex_pc[31:2]),
-        .upd_is_ctrl     (ex_is_ctrl),
-        .upd_is_cond     (ex_is_cond),
-        .upd_is_call     (ex_is_call),
-        .upd_is_ret      (ex_is_ret),
-        .upd_taken       (ex_actual_taken),
-        .upd_target_word (ex_actual_target[31:2])
+        .clk           (clk),
+        .rst           (rst),
+        .flush         (fence_flush),
+        .pred_pc_hw    (bpu_pred_pc_hw),
+        .pred_taken    (bpu_pred_taken),
+        .pred_target   (bpu_pred_target),
+        .upd_valid     (ex_transfer && (ex_is_ctrl || ex_pred_taken)),
+        .upd_pc_hw     (ex_pc[31:1]),
+        .upd_is_rvc    (ex_is_rvc),
+        .upd_is_ctrl   (ex_is_ctrl),
+        .upd_is_cond   (ex_is_cond),
+        .upd_is_call   (ex_is_call),
+        .upd_is_ret    (ex_is_ret),
+        .upd_taken     (ex_actual_taken),
+        .upd_target_hw (ex_actual_target[31:1])
     );
 
     exn_icache #(
@@ -507,7 +676,7 @@ module exn_core #(
         .rst             (rst),
         .cpu_req_valid   (ifu_req_valid),
         .cpu_req_ready   (ifu_req_ready),
-        .cpu_addr        (fetch_pc),
+        .cpu_addr        (ifu_req_addr),
         .cpu_resp_valid  (ifu_resp_valid),
         .cpu_resp_ready  (ifu_resp_ready),
         .cpu_rdata       (ifu_rdata),
@@ -521,7 +690,7 @@ module exn_core #(
         .mem_rdata       (mem_ifu_rdata),
         .mem_resp        (mem_ifu_resp),
         .flush           (fence_flush),
-        .invalidate      (mem_valid && mem_write && (mem_phase == MEM_REQ) && lsu_req_ready),
+        .invalidate      (store_commit_pulse),
         .invalidate_addr (mem_addr),
         .perf_hit        (perf_icache_hit),
         .perf_miss       (perf_icache_miss)
@@ -532,13 +701,13 @@ module exn_core #(
     ) u_dcache (
         .clk               (clk),
         .rst               (rst),
-        .cpu_req_valid     (mem_valid && (mem_phase == MEM_REQ)),
+        .cpu_req_valid     (mem_dcache_req),
         .cpu_req_ready     (lsu_req_ready),
-        .cpu_write         (mem_write),
+        .cpu_write         (mem_dcache_write),
         .cpu_addr          (mem_addr),
         .cpu_size          (access_size),
-        .cpu_wdata         (store_data),
-        .cpu_wstrb         (store_mask),
+        .cpu_wdata         (mem_dcache_wdata),
+        .cpu_wstrb         (mem_dcache_wstrb),
         .cpu_resp_valid    (lsu_resp_valid),
         .cpu_rdata         (lsu_rdata),
         .cpu_resp          (lsu_resp),
