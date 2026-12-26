@@ -12,7 +12,21 @@ module exn_core #(
     output reg    retire_valid,
     output reg    retire_ebreak,
     output reg [31:0] retire_pc,
+    output reg [31:0] retire_inst,
+    output reg    retire_wen,
+    output reg [4:0]  retire_rd,
+    output reg [31:0] retire_wdata,
+    output reg    retire_trap,
+    output reg    retire_irq,
+    output reg [31:0] retire_trap_pc,
+    output reg [31:0] retire_trap_cause,
     output reg    bus_fault,
+    output        perf_icache_hit,
+    output        perf_icache_miss,
+    output        perf_dcache_hit,
+    output        perf_dcache_miss,
+    output reg    perf_branch_resolved,
+    output reg    perf_branch_mispred,
     output        arvalid,
     input         arready,
     output [31:0] araddr,
@@ -40,13 +54,13 @@ module exn_core #(
     reg        fetch_pending, fetch_drop;
     reg        id_valid, ex_valid, mem_valid, wb_valid;
     reg [31:0] id_pc, id_inst, ex_pc, ex_inst, ex_rs1, ex_rs2;
-    reg [31:0] mem_pc, mem_addr, mem_result;
+    reg [31:0] mem_pc, mem_inst, mem_addr, mem_result;
     wire [31:0] mem_rs2 = mem_result;
     reg [4:0]  mem_rd, wb_rd;
     reg        mem_regwrite, mem_read, mem_write, mem_serial_q, mem_ebreak_q;
     reg [2:0]  mem_size;
     reg [1:0]  mem_phase;
-    reg [31:0] wb_pc, wb_result;
+    reg [31:0] wb_pc, wb_inst, wb_result;
     reg        wb_regwrite, wb_serial_q, wb_ebreak_q;
     reg        muldiv_started, muldiv_ready;
 
@@ -116,6 +130,11 @@ module exn_core #(
     wire ex_serial   = (ex_inst[6:0] == 7'h73) || (ex_inst[6:0] == 7'h0f);
     wire serial_busy = (ex_valid && ex_serial) || (mem_valid && mem_serial_q) ||
                        (wb_valid && wb_serial_q);
+
+    wire ex_is_ctrl     = (ex_inst[6:0] == 7'h63) || (ex_inst[6:0] == 7'h6f) ||
+                          (ex_inst[6:0] == 7'h67);
+    assign perf_dcache_hit  = 1'b0;
+    assign perf_dcache_miss = 1'b0;
 
     wire ex_ready_value = !ex_mext || muldiv_ready;
     wire mem_ready      = !mem_valid || (mem_phase == MEM_DONE);
@@ -207,25 +226,43 @@ module exn_core #(
             wb_valid       <= 1'b0;
             id_pc          <= 32'b0; id_inst <= 32'b0;
             ex_pc          <= 32'b0; ex_inst <= 32'b0; ex_rs1 <= 32'b0; ex_rs2 <= 32'b0;
-            mem_pc         <= 32'b0; mem_addr <= 32'b0; mem_result <= 32'b0; mem_rd <= 5'd0;
+            mem_pc         <= 32'b0; mem_inst <= 32'b0; mem_addr <= 32'b0; mem_result <= 32'b0; mem_rd <= 5'd0;
             mem_regwrite   <= 1'b0; mem_read <= 1'b0; mem_write <= 1'b0;
             mem_serial_q   <= 1'b0; mem_ebreak_q <= 1'b0;
             mem_size       <= 3'd0; mem_phase <= MEM_DONE;
-            wb_pc          <= 32'b0; wb_result <= 32'b0; wb_rd <= 5'd0;
+            wb_pc          <= 32'b0; wb_inst <= 32'b0; wb_result <= 32'b0; wb_rd <= 5'd0;
             wb_regwrite    <= 1'b0; wb_serial_q <= 1'b0; wb_ebreak_q <= 1'b0;
             retire_valid   <= 1'b0; retire_ebreak <= 1'b0;
-            retire_pc      <= 32'b0; bus_fault <= 1'b0;
+            retire_pc      <= 32'b0; retire_inst <= 32'b0;
+            retire_wen     <= 1'b0; retire_rd <= 5'd0; retire_wdata <= 32'b0;
+            retire_trap    <= 1'b0; retire_irq <= 1'b0;
+            retire_trap_pc <= 32'b0; retire_trap_cause <= 32'b0;
+            bus_fault      <= 1'b0;
+            perf_branch_resolved <= 1'b0; perf_branch_mispred <= 1'b0;
             muldiv_started <= 1'b0; muldiv_ready <= 1'b0;
         end else begin
             retire_valid  <= wb_valid;
             retire_ebreak <= wb_valid && wb_ebreak_q;
+            retire_wen    <= wb_valid && wb_regwrite && (wb_rd != 5'd0);
             if (wb_valid) begin
-                retire_pc <= wb_pc;
+                retire_pc    <= wb_pc;
+                retire_inst  <= wb_inst;
+                retire_rd    <= wb_rd;
+                retire_wdata <= wb_result;
             end
+            retire_trap <= ex_trap_take || irq_take;
+            retire_irq  <= irq_take;
+            if (ex_trap_take || irq_take) begin
+                retire_trap_pc    <= irq_take ? fetch_pc : ex_pc;
+                retire_trap_cause <= irq_take ? 32'h8000_0007 : exception_cause;
+            end
+            perf_branch_resolved <= ex_transfer && ex_is_ctrl;
+            perf_branch_mispred  <= ex_transfer && ex_is_ctrl && (ex_branch_taken || ex_jump);
 
             wb_valid <= mem_transfer;
             if (mem_transfer) begin
                 wb_pc       <= mem_pc;
+                wb_inst     <= mem_inst;
                 wb_result   <= mem_result;
                 wb_rd       <= mem_rd;
                 wb_regwrite <= mem_regwrite;
@@ -244,6 +281,7 @@ module exn_core #(
                 mem_valid <= ex_transfer;
                 if (ex_transfer) begin
                     mem_pc       <= ex_pc;
+                    mem_inst     <= ex_inst;
                     mem_addr     <= ex_alu;
                     mem_result   <= ex_write ? ex_rs2 : ex_result;
                     mem_rd       <= ex_rd;
@@ -405,7 +443,9 @@ module exn_core #(
         .mem_resp        (mem_ifu_resp),
         .flush           (fence_flush),
         .invalidate      (mem_valid && mem_write && (mem_phase == MEM_REQ) && lsu_req_ready),
-        .invalidate_addr (mem_addr)
+        .invalidate_addr (mem_addr),
+        .perf_hit        (perf_icache_hit),
+        .perf_miss       (perf_icache_miss)
     );
 
     exn_axi_arbiter u_arbiter (

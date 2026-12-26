@@ -6,7 +6,25 @@ module exn_core_tb #(
     input  logic clk,
     input  logic rst_n,
     output logic done,
-    output logic pass
+    output logic pass,
+    output logic        retire_valid_o,
+    output logic        retire_ebreak_o,
+    output logic [31:0] retire_pc_o,
+    output logic [31:0] retire_inst_o,
+    output logic        retire_wen_o,
+    output logic [4:0]  retire_rd_o,
+    output logic [31:0] retire_wdata_o,
+    output logic        retire_trap_o,
+    output logic        retire_irq_o,
+    output logic [31:0] retire_trap_pc_o,
+    output logic [31:0] retire_trap_cause_o,
+    output logic [31:0] debug_a0_o,
+    output logic        perf_icache_hit_o,
+    output logic        perf_icache_miss_o,
+    output logic        perf_dcache_hit_o,
+    output logic        perf_dcache_miss_o,
+    output logic        perf_branch_resolved_o,
+    output logic        perf_branch_mispred_o
 );
     localparam [31:0] MEM_SIZE = MEM_WORDS * 4;
 
@@ -39,8 +57,32 @@ module exn_core_tb #(
     logic [1:0]  m_axi_rresp;
     logic        m_axi_rlast;
 
-    logic        retire_valid, retire_ebreak, bus_fault;
-    logic [31:0] retire_pc, debug_pc, debug_a0;
+    logic        retire_valid, retire_ebreak, retire_wen, retire_trap, retire_irq, bus_fault;
+    logic [31:0] retire_pc, retire_inst, retire_wdata, retire_trap_pc, retire_trap_cause;
+    logic [4:0]  retire_rd;
+    logic [31:0] debug_pc, debug_a0;
+    logic        perf_icache_hit, perf_icache_miss;
+    logic        perf_dcache_hit, perf_dcache_miss;
+    logic        perf_branch_resolved, perf_branch_mispred;
+
+    assign retire_valid_o         = retire_valid;
+    assign retire_ebreak_o        = retire_ebreak;
+    assign retire_pc_o            = retire_pc;
+    assign retire_inst_o          = retire_inst;
+    assign retire_wen_o           = retire_wen;
+    assign retire_rd_o            = retire_rd;
+    assign retire_wdata_o         = retire_wdata;
+    assign retire_trap_o          = retire_trap;
+    assign retire_irq_o           = retire_irq;
+    assign retire_trap_pc_o       = retire_trap_pc;
+    assign retire_trap_cause_o    = retire_trap_cause;
+    assign debug_a0_o             = debug_a0;
+    assign perf_icache_hit_o      = perf_icache_hit;
+    assign perf_icache_miss_o     = perf_icache_miss;
+    assign perf_dcache_hit_o      = perf_dcache_hit;
+    assign perf_dcache_miss_o     = perf_dcache_miss;
+    assign perf_branch_resolved_o = perf_branch_resolved;
+    assign perf_branch_mispred_o  = perf_branch_mispred;
 
     exn_axi4_top #(
         .RESET_PC            (MEM_BASE),
@@ -80,12 +122,26 @@ module exn_core_tb #(
         .m_axi_rdata   (m_axi_rdata),
         .m_axi_rresp   (m_axi_rresp),
         .m_axi_rlast   (m_axi_rlast),
-        .retire_valid  (retire_valid),
-        .retire_ebreak (retire_ebreak),
-        .retire_pc     (retire_pc),
-        .bus_fault     (bus_fault),
-        .debug_pc      (debug_pc),
-        .debug_a0      (debug_a0)
+        .retire_valid         (retire_valid),
+        .retire_ebreak        (retire_ebreak),
+        .retire_pc            (retire_pc),
+        .retire_inst          (retire_inst),
+        .retire_wen           (retire_wen),
+        .retire_rd            (retire_rd),
+        .retire_wdata         (retire_wdata),
+        .retire_trap          (retire_trap),
+        .retire_irq           (retire_irq),
+        .retire_trap_pc       (retire_trap_pc),
+        .retire_trap_cause    (retire_trap_cause),
+        .bus_fault            (bus_fault),
+        .debug_pc             (debug_pc),
+        .debug_a0             (debug_a0),
+        .perf_icache_hit      (perf_icache_hit),
+        .perf_icache_miss     (perf_icache_miss),
+        .perf_dcache_hit      (perf_dcache_hit),
+        .perf_dcache_miss     (perf_dcache_miss),
+        .perf_branch_resolved (perf_branch_resolved),
+        .perf_branch_mispred  (perf_branch_mispred)
     );
 
     logic [31:0] mem [0:MEM_WORDS-1];
@@ -267,8 +323,6 @@ module exn_core_tb #(
                 done <= 1'b1;
                 if (debug_a0 == 32'd0) begin
                     pass <= 1'b1;
-                    $display("PASS %s seed=%0d cycles=%0d retired=%0d",
-                             hex_file, seed, cycle_count, retire_count);
                 end else begin
                     pass <= 1'b0;
                     $display("FAIL %s seed=%0d code=%0d pc=0x%08x",

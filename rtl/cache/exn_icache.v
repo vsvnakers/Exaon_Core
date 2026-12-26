@@ -21,8 +21,10 @@ module exn_icache #(
     input         flush,
     input         invalidate,
     /* verilator lint_off UNUSEDSIGNAL */
-    input  [31:0] invalidate_addr
+    input  [31:0] invalidate_addr,
     /* verilator lint_on UNUSEDSIGNAL */
+    output reg    perf_hit,
+    output reg    perf_miss
 );
     localparam LINES = 1 << INDEX_BITS;
     localparam [1:0] IDLE = 2'd0, HIT_RESP = 2'd1, MISS_WAIT = 2'd2;
@@ -105,12 +107,17 @@ module exn_icache #(
             beat_index        <= 2'b0;
             pending_error     <= 2'b0;
             pending_word      <= 32'b0;
+            perf_hit          <= 1'b0;
+            perf_miss         <= 1'b0;
         end else begin
+            perf_hit  <= 1'b0;
+            perf_miss <= 1'b0;
             case (state)
                 IDLE: if (cpu_req_valid && cpu_req_ready) begin
                     if (hit) begin
                         hit_data <= data[req_index];
                         state    <= HIT_RESP;
+                        perf_hit <= 1'b1;
                     end else begin
                         pending_addr      <= cpu_addr[31:2];
                         pending_cacheable <= cacheable(cpu_addr[31:16]);
@@ -118,6 +125,7 @@ module exn_icache #(
                         beat_index        <= 2'b0;
                         pending_error     <= 2'b0;
                         state             <= MISS_WAIT;
+                        perf_miss         <= 1'b1;
                     end
                 end
                 HIT_RESP: state <= IDLE;

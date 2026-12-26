@@ -11,9 +11,13 @@ RTL     := $(addprefix $(ROOT)/,$(shell cat $(ROOT)/rtl/filelist.f))
 
 ASFLAGS := -march=rv32im_zicsr_zifencei -mabi=ilp32 -nostdlib -nostartfiles \
            -Wl,-T,$(ROOT)/tb/programs/link.ld
+CFLAGS  := -march=rv32im_zicsr_zifencei -mabi=ilp32 -O2 -ffreestanding \
+           -fno-builtin -nostdlib -nostartfiles -Wl,-T,$(ROOT)/tb/programs/link.ld
 
-PROGS   := smoke_rv32im exceptions
-HEXES   := $(addprefix $(BUILD_DIR)/programs/,$(addsuffix .hex,$(PROGS)))
+ASM_PROGS := smoke_rv32im exceptions bench_branch bench_mem bench_muldiv
+C_PROGS   := bench_c_kernel
+PROGS     := $(ASM_PROGS) $(C_PROGS)
+HEXES     := $(addprefix $(BUILD_DIR)/programs/,$(addsuffix .hex,$(PROGS)))
 
 VFLAGS_COMMON := --cc --exe --build -j 0
 ifeq ($(TRACE),1)
@@ -44,14 +48,19 @@ $(BUILD_DIR)/programs/%.elf: $(ROOT)/tb/programs/%.S $(ROOT)/tb/programs/link.ld
 	@mkdir -p $(BUILD_DIR)/programs
 	$(CC) $(ASFLAGS) -o $@ $<
 
+$(BUILD_DIR)/programs/%.elf: $(ROOT)/tb/programs/%.c $(ROOT)/tb/programs/crt0.S $(ROOT)/tb/programs/link.ld
+	@mkdir -p $(BUILD_DIR)/programs
+	$(CC) $(CFLAGS) -o $@ $(ROOT)/tb/programs/crt0.S $<
+
 $(BUILD_DIR)/programs/%.hex: $(BUILD_DIR)/programs/%.elf
 	$(OBJCOPY) -O binary $< $(@:.hex=.bin)
 	od -An -tx4 -v -w4 $(@:.hex=.bin) | sed 's/^ *//' > $@
 
-$(CORE_DIR)/Vexn_core_tb: $(RTL) $(ROOT)/tb/exn_core_tb.sv $(ROOT)/tb/exn_core_main.cpp
+$(CORE_DIR)/Vexn_core_tb: $(RTL) $(ROOT)/tb/exn_core_tb.sv $(ROOT)/tb/exn_core_main.cpp $(ROOT)/tb/exn_difftest.hpp
 	@mkdir -p $(CORE_DIR)
 	cd $(ROOT) && $(VERILATOR) $(VFLAGS_CORE) --top-module exn_core_tb \
 		--Mdir $(CORE_DIR) \
+		-CFLAGS "-I$(ROOT)/tb -std=c++17" \
 		-f rtl/filelist.f tb/exn_core_tb.sv $(ROOT)/tb/exn_core_main.cpp
 
 sim-core: $(CORE_DIR)/Vexn_core_tb $(HEXES)

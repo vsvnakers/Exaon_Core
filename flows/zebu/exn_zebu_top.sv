@@ -99,11 +99,29 @@ module exn_zebu_top #(
         .m_axi_rdata   (emu_axi_rdata),
         .m_axi_rresp   (emu_axi_rresp),
         .m_axi_rlast   (emu_axi_rlast),
-        .retire_valid  (emu_retire_valid),
-        .retire_ebreak (emu_retire_ebreak),
-        .retire_pc     (emu_retire_pc),
-        .bus_fault     (emu_bus_fault),
-        .debug_pc      (emu_debug_pc),
-        .debug_a0      (emu_debug_a0)
+        .retire_valid         (emu_retire_valid),
+        .retire_ebreak        (emu_retire_ebreak),
+        .retire_pc            (emu_retire_pc),
+        /* verilator lint_off PINCONNECTEMPTY */
+        .retire_inst          (),
+        .retire_wen           (),
+        .retire_rd            (),
+        .retire_wdata         (),
+        .retire_trap          (),
+        .retire_irq           (),
+        .retire_trap_pc       (),
+        .retire_trap_cause    (),
+        /* verilator lint_on PINCONNECTEMPTY */
+        .bus_fault            (emu_bus_fault),
+        .debug_pc             (emu_debug_pc),
+        .debug_a0             (emu_debug_a0),
+        /* verilator lint_off PINCONNECTEMPTY */
+        .perf_icache_hit      (),
+        .perf_icache_miss     (),
+        .perf_dcache_hit      (),
+        .perf_dcache_miss     (),
+        .perf_branch_resolved (),
+        .perf_branch_mispred  ()
+        /* verilator lint_on PINCONNECTEMPTY */
     );
 endmodule
