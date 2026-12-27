@@ -1,5 +1,11 @@
 # Exaon Core
 
+[![CI](https://github.com/vsvnakers/Exaon_Core/actions/workflows/ci.yml/badge.svg)](https://github.com/vsvnakers/Exaon_Core/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![ISA](https://img.shields.io/badge/ISA-RV32IMAC%20%2B%20Sv32-0ea5e9.svg)](docs/architecture.md)
+[![RTL](https://img.shields.io/badge/RTL-Verilog--2005-10b981.svg)](rtl/filelist.f)
+[![FuseSoC](https://img.shields.io/badge/FuseSoC-CAPI%3D2-8b5cf6.svg)](exaon_core.core)
+
 Exaon Core is a synthesizable **RV32IMAC + Zicsr + Zifencei** scalar processor core and minimal Linux-capable SoC with an AXI4 master interface, written in pure Verilog-2001/2005 (`exn_*`). It supports **M/S/U privilege modes**, an **Sv32 MMU** with hardware page-table walking, **CLINT**, **SiFive PLIC**, and **NS16550A UART**, and serves as the scalar compute and control core for an extensible heterogeneous SoC platform.
 
 ![Exaon Core SoC & Microarchitecture](docs/assets/exaon_soc_architecture.svg)
@@ -81,7 +87,37 @@ make cocotb
 
 Each EDA flow can also be invoked independently under `flows/<tool>/`. For RustSBI firmware, Device Tree, Linux kernel config, and optional BusyBox submodule integration, see [sw/README.md](sw/README.md).
 
+## FuseSoC Integration
+
+Exaon Core ships a `CAPI=2` FuseSoC manifest ([exaon_core.core](exaon_core.core), VLNV `exaon:core:exaon_core:0.2.0`) for drop-in SoC integration and EDA automation:
+
+```sh
+# Inspect core metadata and parameters
+fusesoc --cores-root . core show exaon:core:exaon_core
+
+# Run Verilator -Wall lint via FuseSoC
+fusesoc --cores-root . run --target=lint exaon:core:exaon_core
+
+# Build the 64MB SoC simulator (4KB L1I/L1D, CLINT, PLIC, NS16550A)
+fusesoc --cores-root . run --target=sim_linux --build-only exaon:core:exaon_core
+
+# Generic Yosys synthesis
+fusesoc --cores-root . run --target=synth exaon:core:exaon_core
+```
+
+## Releases
+
+Tagged releases (`v*`) automatically publish ready-to-use artifacts via GitHub Actions ([release.yml](.github/workflows/release.yml)):
+
+- **`exaon-rtl-<tag>.tar.gz`** — Standalone pure Verilog-2005 RTL IP (`rtl/`, `exaon_core.core`, docs, Yosys synthesis stats)
+- **`exaon-sim-linux-x86_64-<tag>.tar.gz`** — Pre-built Linux x86_64 `Vexn_axi4_top` simulator + official `rustsbi-exaon.bin` + `exaon.dtb` + smoke binary
+- **`yosys-stat-<tag>.rpt`** & **`SHA256SUMS.txt`**
+
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md) — Pipeline microarchitecture, Sv32 MMU, privilege/boot stack, SoC memory map, top-level parameters, module inventory, and verification/benchmark results.
 - [sw/README.md](sw/README.md) — Official RustSBI firmware build, DTS compilation, and modular Linux/BusyBox rootfs workflow.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).

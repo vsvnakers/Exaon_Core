@@ -1,4 +1,5 @@
 build/
+dist/
 sw/rustsbi-exaon/target/
 *.vcd
 *.fst

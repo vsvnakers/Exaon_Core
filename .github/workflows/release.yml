@@ -1,0 +1,102 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v0.2.0-rc1)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  package-and-release:
+    name: Package RTL IP, Simulator Bundle & Publish Release
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if echo "${TAG}" | grep -qE -- '-(alpha|beta|rc)'; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install toolchain & EDA tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            verilator \
+            yosys \
+            gcc-riscv64-unknown-elf \
+            device-tree-compiler
+
+      - name: Install Rust toolchain (riscv32imac-unknown-none-elf)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: riscv32imac-unknown-none-elf
+
+      - name: Run verification & build release artifacts
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          make test
+          make synth
+
+          mkdir -p dist/rtl-pkg/exaon-rtl-${TAG}
+          cp -r rtl docs LICENSE exaon_core.core README.md dist/rtl-pkg/exaon-rtl-${TAG}/
+          cp build/yosys/stat.rpt dist/rtl-pkg/exaon-rtl-${TAG}/yosys-stat.rpt
+          tar -C dist/rtl-pkg -czf dist/exaon-rtl-${TAG}.tar.gz exaon-rtl-${TAG}
+
+          mkdir -p dist/sim-pkg/exaon-sim-linux-x86_64-${TAG}
+          dtc -I dts -O dtb -o dist/sim-pkg/exaon-sim-linux-x86_64-${TAG}/exaon.dtb sw/dts/exaon.dts
+          (cd sw/rustsbi-exaon && cargo build --release)
+          riscv64-unknown-elf-objcopy -O binary \
+            sw/rustsbi-exaon/target/riscv32imac-unknown-none-elf/release/rustsbi-exaon \
+            dist/sim-pkg/exaon-sim-linux-x86_64-${TAG}/rustsbi-exaon.bin
+          cp build/verilator/linux/Vexn_axi4_top dist/sim-pkg/exaon-sim-linux-x86_64-${TAG}/
+          cp build/verilator/programs/test_soc_uart_plic.bin dist/sim-pkg/exaon-sim-linux-x86_64-${TAG}/
+
+          cat > dist/sim-pkg/exaon-sim-linux-x86_64-${TAG}/RUN.txt <<'EOF'
+          Exaon Core Pre-built Linux x86_64 SoC Simulator Bundle
+          ======================================================
+
+          1. Run UART + PLIC SoC smoke test:
+             ./Vexn_axi4_top --bios test_soc_uart_plic.bin --rx "X" --expect "EXAON_SOC_UART_PLIC:X!" --max-cycles 200000
+
+          2. Boot official RustSBI firmware (with board DTB):
+             ./Vexn_axi4_top --bios rustsbi-exaon.bin --dtb exaon.dtb --expect "Platform: Exaon Core Sv32" --max-cycles 200000
+
+          3. Boot with your own RV32IMAC Sv32 Linux Image:
+             ./Vexn_axi4_top --bios rustsbi-exaon.bin --kernel /path/to/Image --dtb exaon.dtb --max-cycles 200000000
+          EOF
+
+          # Smoke test packaged simulator before publishing
+          (cd dist/sim-pkg/exaon-sim-linux-x86_64-${TAG} && \
+            ./Vexn_axi4_top --bios rustsbi-exaon.bin --dtb exaon.dtb --expect "Platform: Exaon Core Sv32" --max-cycles 200000)
+
+          tar -C dist/sim-pkg -czf dist/exaon-sim-linux-x86_64-${TAG}.tar.gz exaon-sim-linux-x86_64-${TAG}
+          cp build/yosys/stat.rpt dist/yosys-stat-${TAG}.rpt
+          sha256sum dist/exaon-rtl-${TAG}.tar.gz dist/exaon-sim-linux-x86_64-${TAG}.tar.gz dist/yosys-stat-${TAG}.rpt > dist/SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Exaon Core ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          files: |
+            dist/exaon-rtl-${{ steps.meta.outputs.tag }}.tar.gz
+            dist/exaon-sim-linux-x86_64-${{ steps.meta.outputs.tag }}.tar.gz
+            dist/yosys-stat-${{ steps.meta.outputs.tag }}.rpt
+            dist/SHA256SUMS.txt

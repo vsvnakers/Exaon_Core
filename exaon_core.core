@@ -1,0 +1,136 @@
+CAPI=2:
+name: exaon:core:exaon_core:0.2.0
+description: Synthesizable RV32IMAC + Zicsr + Zifencei scalar RISC-V core with M/S/U privilege, Sv32 MMU, 2-way L1I/L1D caches, AXI4 master interface, and optional CLINT/PLIC/NS16550A peripherals (pure Verilog-2005).
+
+filesets:
+  rtl:
+    files:
+      - rtl/core/exn_alu.v
+      - rtl/core/exn_amo_alu.v
+      - rtl/core/exn_bpu.v
+      - rtl/core/exn_branch.v
+      - rtl/core/exn_csr.v
+      - rtl/core/exn_decoder.v
+      - rtl/core/exn_rvc_dec.v
+      - rtl/core/exn_ifetch.v
+      - rtl/core/exn_imm_gen.v
+      - rtl/core/exn_mul_pipe.v
+      - rtl/core/exn_div.v
+      - rtl/core/exn_muldiv.v
+      - rtl/core/exn_regfile.v
+      - rtl/cache/exn_icache.v
+      - rtl/cache/exn_dcache.v
+      - rtl/mmu/exn_mmu.v
+      - rtl/bus/exn_axi_arbiter.v
+      - rtl/bus/exn_clint.v
+      - rtl/bus/exn_plic.v
+      - rtl/bus/exn_uart16550.v
+      - rtl/bus/exn_axi_router.v
+      - rtl/core/exn_core.v
+      - rtl/top/exn_axi4_top.v
+    file_type: verilogSource
+
+  tb_linux:
+    files:
+      - tb/exn_linux_main.cpp: {file_type: cppSource}
+
+parameters:
+  RESET_PC:
+    datatype: str
+    description: Initial fetch PC after reset deassertion (default 32'h8000_0000 in RTL)
+    paramtype: vlogparam
+  ICACHE_INDEX_BITS:
+    datatype: int
+    default: 4
+    description: 2-way L1I set index bits (2^N sets x 2 ways x 16B)
+    paramtype: vlogparam
+  ICACHE_BURST_ENABLE:
+    datatype: int
+    default: 0
+    description: Enable 4-word AXI4 INCR burst fills for 0x8000_0000 region
+    paramtype: vlogparam
+  DCACHE_INDEX_BITS:
+    datatype: int
+    default: 4
+    description: 2-way WB L1D set index bits (2^N sets x 2 ways x 16B)
+    paramtype: vlogparam
+  ENABLE_CLINT:
+    datatype: int
+    default: 1
+    description: Enable internal CLINT (msip, 64-bit mtime/mtimecmp)
+    paramtype: vlogparam
+  CLINT_BASE_HI:
+    datatype: str
+    description: Upper 16 bits of internal CLINT base address (default 16'h0200 in RTL)
+    paramtype: vlogparam
+  MTIME_DIV:
+    datatype: int
+    default: 1
+    description: Clock divider for internal CLINT mtime counter
+    paramtype: vlogparam
+  ENABLE_PLIC:
+    datatype: int
+    default: 0
+    description: Enable internal SiFive-compatible PLIC (0x0c00_0000)
+    paramtype: vlogparam
+  ENABLE_UART:
+    datatype: int
+    default: 0
+    description: Enable internal NS16550A UART (0x1000_0000)
+    paramtype: vlogparam
+
+targets:
+  default: &default
+    filesets:
+      - rtl
+    toplevel: exn_axi4_top
+    parameters:
+      - RESET_PC
+      - ICACHE_INDEX_BITS
+      - ICACHE_BURST_ENABLE
+      - DCACHE_INDEX_BITS
+      - ENABLE_CLINT
+      - CLINT_BASE_HI
+      - MTIME_DIV
+      - ENABLE_PLIC
+      - ENABLE_UART
+
+  lint:
+    <<: *default
+    description: Verilator -Wall RTL lint check
+    default_tool: verilator
+    tools:
+      verilator:
+        mode: lint-only
+        verilator_options:
+          - "-Wall"
+
+  sim_linux:
+    <<: *default
+    description: Build 64MB AXI4 SoC Verilator simulator (4KB L1I/L1D, CLINT, PLIC, NS16550A)
+    filesets:
+      - rtl
+      - tb_linux
+    default_tool: verilator
+    parameters:
+      - ICACHE_INDEX_BITS=7
+      - DCACHE_INDEX_BITS=7
+      - ICACHE_BURST_ENABLE=1
+      - ENABLE_CLINT=1
+      - ENABLE_PLIC=1
+      - ENABLE_UART=1
+      - MTIME_DIV=10
+    tools:
+      verilator:
+        verilator_options:
+          - "-CFLAGS"
+          - "-O3 -std=c++17"
+
+  synth:
+    <<: *default
+    description: Generic Yosys pure Verilog-2005 synthesis
+    default_tool: yosys
+    tools:
+      yosys:
+        yosys_synth_options:
+          - "-flatten"

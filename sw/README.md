@@ -47,9 +47,7 @@ dtc -I dts -O dtb -o build/exaon.dtb sw/dts/exaon.dts
 
 # 3. Build official RustSBI firmware (rustsbi 0.4)
 rustup target add riscv32imac-unknown-none-elf
-RUSTFLAGS="-C link-arg=-T$(pwd)/sw/rustsbi-exaon/link.ld" \
-cargo build --release --manifest-path sw/rustsbi-exaon/Cargo.toml \
-    --target riscv32imac-unknown-none-elf
+(cd sw/rustsbi-exaon && cargo build --release)
 riscv64-unknown-elf-objcopy -O binary \
     sw/rustsbi-exaon/target/riscv32imac-unknown-none-elf/release/rustsbi-exaon \
     build/rustsbi-exaon.bin
