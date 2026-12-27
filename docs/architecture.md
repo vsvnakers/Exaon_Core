@@ -1,95 +1,91 @@
-# Exaon Architecture
+# Exaon Core Architecture
 
-## Top-Level Block Diagram
+## 1. System & Microarchitecture Overview
 
-```
-+-----------------------------------------------------------------------------+
-|                               exn_axi4_top                                  |
-|  +-----------------------------------------------------------------------+  |
-|  |                               exn_core                                |  |
-|  |                                                                       |  |
-|  |   +------+     +------+     +------+     +------+     +------+        |  |
-|  |   |  IF  | --> |  ID  | --> |  EX  | --> | MEM  | --> |  WB  |        |  |
-|  |   +--+---+     +------+     +--+---+     +--+---+     +------+        |  |
-|  |      |  ^         ^            |   |        |            |            |  |
-|  |      |  |         |     EX/MEM/WB Bypass    |            |            |  |
-|  |      |  |         +------------+------------+------------+            |  |
-|  |      |  |                      |            |                         |  |
-|  |      |  +---- exn_bpu <--------+            |                         |  |
-|  |      |      (BTB/BHT/RAS)   (train/fix)     |                         |  |
-|  |      v                                      v                         |  |
-|  |  +------------+                       +------------+                  |  |
-|  |  | exn_icache | <-- snoop / FENCE.I   | exn_dcache | <-- FENCE flush  |  |
-|  |  | (2-way L1I)|                       | (2-way WB) |                  |  |
-|  |  +-----+------+                       +--+------+--+                  |  |
-|  |        |                                 |      |                     |  |
-|  |        +----------------+----------------+      | (4-beat writeback   |  |
-|  |                         v                       v  & uncached writes) |  |
-|  |                  +-------------------------------+                    |  |
-|  |                  |       exn_axi_arbiter         |                    |  |
-|  |                  | (concurrent RD / WR channels) |                    |  |
-|  |                  +---------------+---------------+                    |  |
-|  |                                  v                                    |  |
-|  |                  +-----------------+     +-----------+                |  |
-|  |                  | exn_axi_router  | --> | exn_clint | (optional)     |  |
-|  |                  +--------+--------+     +-----------+                |  |
-|  +---------------------------|-------------------------------------------+  |
-+------------------------------|----------------------------------------------+
-                               v
-                         AXI4 Master Bus
-                        (m_axi_aw/w/b/ar/r)
-```
+Exaon Core (`exn_axi4_top`) integrates a 5-stage in-order **RV32IMAC + Zicsr + Zifencei** processor (`exn_core`), a 2-level **Sv32 MMU** (`exn_mmu`), 2-way set-associative **L1 I/D caches**, a concurrent read/write **AXI4 master interface**, and optional internal Linux-capable SoC peripherals (**CLINT**, **SiFive PLIC**, **NS16550A UART**).
 
-## Pipeline Overview
+![Exaon Core SoC & Microarchitecture](assets/exaon_soc_architecture.svg)
 
-| Stage | Responsibilities |
-| :--- | :--- |
-| **IF** | Queries `exn_bpu` and issues pipelined 1-cycle hit fetches to `exn_icache`; drops stale in-flight fetches on mispredict, trap, or serializing instructions. |
-| **ID** | Reads register file (`exn_regfile`), resolves EX/MEM/WB operand forwarding, and interlocks on load-use or multi-cycle M-extension hazards. |
-| **EX** | Decodes control signals (`exn_decoder`), executes ALU (`exn_alu`), branch verification (`exn_branch`), 3-stage multiplier / 32-cycle divider (`exn_muldiv`), CSR access (`exn_csr`), and precise exception detection. Trains `exn_bpu` and redirects on mispredict. |
-| **MEM** | Performs load/store alignment, byte-strobe generation, and 1-cycle hit accesses to `exn_dcache`; snoops store addresses into `exn_icache`. |
-| **WB** | Commits architectural register writes to `exn_regfile` and outputs retire trace (`retire_valid`, `retire_pc`, `retire_inst`, `retire_wen`, `retire_rd`, `retire_wdata`, `retire_trap`). |
+## 2. Pipeline Stages & Execution
 
-### Hazard, Coherence & Trap Handling
-
-- **Forwarding**: Full bypass from EX (non-load, ready), MEM (non-load), and WB into ID.
-- **Branch Prediction (`exn_bpu`)**: 32-entry tagged BTB, 32-entry 2-bit saturating BHT, and 4-entry non-speculative RAS. Any target/direction mismatch in EX flushes IF/ID and redirects cleanly.
-- **Load-Use / M-Ext**: Single-cycle bubble on load-use dependency; EX stalls while `exn_mul_pipe` (3 cycles) or `exn_div` (32 cycles) completes, waking on `done` without an extra bubble cycle.
-- **Cache Coherence (`FENCE` / `FENCE.I`)**: Both `FENCE` and `FENCE.I` clean all dirty lines in `exn_dcache` to backing memory; `FENCE.I` additionally invalidates `exn_icache` and flushes `exn_bpu`.
-- **Precise Traps**: `SYSTEM` and `FENCE*` instructions serialize through the pipeline. Exceptions (`mcause` 0, 2, 4, 6, 11) and timer interrupts (`mcause` `0x8000_0007`) drain older stages before updating `mepc`/`mcause`/`mtval`/`mstatus` and redirecting to `mtvec`.
-
-## Memory Map & Caching
-
-Default address regions in `exn_icache`, `exn_dcache`, and `exn_axi_router`:
-
-| Address Range | Region | Cache Policy |
+| Stage | Key Modules | Responsibilities |
 | :--- | :--- | :--- |
-| `0x0000_0000` - `0x01ff_ffff` | On-chip SRAM | Cacheable |
-| `0x0200_0000` - `0x0200_ffff` | Internal CLINT (`ENABLE_CLINT=1`) | Uncached |
-| `0x0201_0000` - `0x0fff_ffff` | On-chip SRAM | Cacheable |
-| `0x2000_0000` - `0x3fff_ffff` | Boot ROM / Flash | Cacheable |
-| `0x8000_0000` - `0x9fff_ffff` | Main Memory (4-beat INCR burst) | Cacheable (WB/WA) |
-| Other ranges | MMIO / Peripherals | Uncached |
+| **IF** | `exn_ifetch`, `exn_rvc_dec`, `exn_bpu` | Fetches 32-bit aligned words from `exn_icache` via `exn_mmu` into a 4-halfword prefetch queue, supporting 16-bit RV32C compressed instructions and word-spanning 32-bit instructions. Queries halfword-indexed `exn_bpu` (32-BTB / 32-BHT / 4-RAS) with same-cycle taken-branch fast-redirect. |
+| **ID** | `exn_regfile`, `exn_imm_gen` | Reads `x1..x31` (`x0` hardwired zero), resolves full EX/MEM/WB operand forwarding, and interlocks on load-use, atomic RMW, or multi-cycle M-extension hazards. |
+| **EX** | `exn_decoder`, `exn_alu`, `exn_branch`, `exn_mul_pipe`, `exn_div`, `exn_csr` | Decodes RV32IMAC + system operations, executes integer ALU and branch resolution (training/correcting `exn_bpu`), runs flushable 3-stage pipelined multiply (`exn_mul_pipe`) or 32-cycle restoring divide (`exn_div`), and executes M/S/U CSR read-modify-write and privilege checks. |
+| **MEM** | `exn_amo_alu`, `exn_mmu`, `exn_dcache` | Performs byte/halfword/word alignment, store-strobe generation, 2-phase atomic RMW (`LR.W`/`SC.W`/`AMO*.W`), Sv32 data address translation (0-cycle DTLB hit), 1-cycle L1D hits, L1I store snooping, and precise Load/Store/AMO page-fault reporting. |
+| **WB** | `exn_core` | Commits architectural GPR writes to `exn_regfile` and exports per-instruction retire trace (`retire_*`) and hardware performance event pulses (`perf_*`). |
 
-CLINT register offsets relative to `{CLINT_BASE_HI, 16'h0000}`:
+### Hazard, Coherence & Exception Handling
 
-- `0x4000` / `0x4004`: `mtimecmp` low / high (RW)
-- `0xbff8` / `0xbffc`: `mtime` low / high (RO)
+- **Forwarding & Interlocks**: Full bypass from EX (non-load ready), MEM (non-load), and WB into ID. Load-use stalls 1 cycle; `exn_mul_pipe` completes in 3 cycles and `exn_div` in 32 cycles without extra wake bubbles. Both units accept `flush` so precise MEM-stage traps/page faults never leave stale arithmetic state.
+- **Atomic Operations (RV32A)**: `LR.W` sets a word-aligned reservation register; `SC.W` checks and clears the reservation (returning `0` on success, `1` on failure); any non-matching store or trap clears the reservation. `AMO*.W` executes a 2-phase read-modify-write in MEM through `exn_amo_alu`.
+- **Cache Coherence (`FENCE` / `FENCE.I`)**: Both `FENCE` and `FENCE.I` clean dirty lines in `exn_dcache` to backing memory. `FENCE.I` additionally invalidates `exn_icache`, flushes `exn_bpu`, and resets the `exn_ifetch` prefetch queue. Normal stores snoop `exn_icache` automatically.
+- **Precise Traps & Privilege Delegation**: `SYSTEM` (`ECALL`, `EBREAK`, `MRET`, `SRET`, `SFENCE.VMA`, `WFI`, CSR ops) and `FENCE*` serialize cleanly. Exceptions (`0, 2, 3, 4, 6, 8, 9, 11, 12, 13, 15`) and interrupts (`MSIP/MTIP/MEIP/SSIP/STIP/SEIP`) drain older stages before delegating via `medeleg`/`mideleg` to `stvec` (S-mode) or `mtvec` (M-mode), supporting both Direct and Vectored trap modes.
 
-## Top-Level Parameters (`exn_axi4_top`)
+## 3. Privilege Architecture, RustSBI Boot & Sv32 MMU
 
-| Parameter | Default | Description |
-| :--- | :--- | :--- |
-| `RESET_PC` | `32'h8000_0000` | Initial fetch address after `rst_n` deassertion |
-| `ICACHE_INDEX_BITS` | `4` | 2-way L1I set index bits (`2^N` sets x 2 ways x 16B = 512B default) |
-| `ICACHE_BURST_ENABLE` | `0` | Enable 4-word AXI4 INCR burst fills in `0x8000_0000` region |
-| `DCACHE_INDEX_BITS` | `4` | 2-way WB L1D set index bits (`2^N` sets x 2 ways x 16B = 512B default) |
-| `ENABLE_CLINT` | `1` | Instantiate internal CLINT timer and router decode |
-| `CLINT_BASE_HI` | `16'h0200` | Upper 16 bits of internal CLINT base address |
+![Exaon Core Privilege Stack & Sv32 MMU](assets/exaon_mmu_boot_flow.svg)
 
-## Benchmark Progression (`seed=0`, DiffTest Verified)
+### Sv32 Virtual Memory (`exn_mmu`)
 
-Measured on the built-in Verilator AXI4 burst RAM harness (`ICACHE_BURST_ENABLE=1`):
+- **TLB Organization**: 16-entry fully-associative ITLB and 16-entry fully-associative DTLB with round-robin replacement and `SFENCE.VMA` invalidation.
+- **0-Cycle Hit Path**: When `satp.MODE=1` and effective privilege is S or U (accounting for `mstatus.MPRV`/`MPP` on data accesses), TLB hits translate VA to PA combinationally in the same cycle.
+- **L1D-Coherent Hardware PTW**: On TLB miss, the hardware page-table walker issues Level-1 and Level-0 PTE reads directly through `exn_dcache`, ensuring coherence with newly written dirty page-table entries without requiring software cache-clean flushes.
+- **Page Sizes & Protection**: Supports both 4 KB base pages and 4 MB superpages (megapages with misaligned-superpage check), enforcing `V/R/W/X/U`, `A/D` dirty/accessed fault semantics, `mstatus.SUM`, and `mstatus.MXR`.
+
+### Official RustSBI Boot Chain
+
+Exaon Core includes a board-support firmware crate ([sw/rustsbi-exaon](../sw/rustsbi-exaon)) built on the upstream `rustsbi = "0.4"` crate (`riscv32imac-unknown-none-elf`):
+
+1. Resets at `0x8000_0000` in M-mode, initializes NS16550A UART, and prints the official **RustSBI v0.4.1** banner.
+2. Configures full-space PMP (`pmpaddr0`/`pmpcfg0`), exception/interrupt delegation (`medeleg`/`mideleg`), and `mcounteren` (exposing `cycle`/`time`/`instret` to S/U modes).
+3. Transitions to S-mode via `MRET` at `0x8040_0000` with `a0 = 0` (`hartid`) and `a1 = 0x83e0_0000` (DTB pointer), servicing SBI v0.1 legacy and v2.0 Base/Time/IPI/RFENCE/DBCN/SRST calls.
+
+## 4. SoC Memory Map & Cacheability
+
+Default address decode in `exn_icache`, `exn_dcache`, and `exn_axi_router`:
+
+| Address Range | Region / Device | Cache Policy | Notes |
+| :--- | :--- | :--- | :--- |
+| `0x0000_0000` – `0x000f_ffff` | On-chip SRAM | Cacheable | — |
+| `0x0010_0000` – `0x0010_ffff` | SiFive Test Finisher (External) | **Uncached** | `0x5555` = poweroff, `0x3333` = fail |
+| `0x0011_0000` – `0x01ff_ffff` | On-chip SRAM | Cacheable | — |
+| `0x0200_0000` – `0x0200_ffff` | Internal CLINT (`ENABLE_CLINT=1`) | **Uncached** | `0x0000` `msip`, `0x4000` `mtimecmp`, `0xbff8` `mtime` |
+| `0x0201_0000` – `0x0bff_ffff` | On-chip SRAM | Cacheable | — |
+| `0x0c00_0000` – `0x0fff_ffff` | Internal SiFive PLIC (`ENABLE_PLIC=1`) | **Uncached** | Priority (`+0x4`), Enable (`+0x2000/+0x2080`), Claim (`+0x200004/+0x201004`) |
+| `0x1000_0000` – `0x1000_00ff` | Internal NS16550A UART (`ENABLE_UART=1`) | **Uncached** | RBR/THR, IER, IIR/FCR, LCR, MCR, LSR, MSR, SCR; IRQ -> PLIC Src 1 |
+| `0x2000_0000` – `0x3fff_ffff` | Boot ROM / Flash | Cacheable | — |
+| `0x8000_0000` – `0x9fff_ffff` | Main Memory (4-beat INCR burst) | Cacheable (WB/WA) | 64 MB mapped in `Vexn_axi4_top` (`0x8000_0000`–`0x83ff_ffff`) |
+| Other ranges | External MMIO / Peripherals | **Uncached** | Forwarded to external AXI4 bus |
+
+## 5. Top-Level Parameters (`exn_axi4_top`)
+
+| Parameter | Default | Linux SoC (`sim-linux`) | Description |
+| :--- | :---: | :---: | :--- |
+| `RESET_PC` | `32'h8000_0000` | `32'h8000_0000` | Initial fetch PC after `rst_n` deassertion |
+| `ICACHE_INDEX_BITS` | `4` (512 B) | `7` (4 KB) | 2-way L1I set index bits (`2^N` sets × 2 ways × 16 B) |
+| `ICACHE_BURST_ENABLE` | `0` | `1` | Enable 4-word AXI4 INCR burst fills in `0x8000_0000` region |
+| `DCACHE_INDEX_BITS` | `4` (512 B) | `7` (4 KB) | 2-way WB L1D set index bits (`2^N` sets × 2 ways × 16 B) |
+| `ENABLE_CLINT` | `1` | `1` | Instantiate internal CLINT (`msip`, `mtime`, `mtimecmp`) |
+| `CLINT_BASE_HI` | `16'h0200` | `16'h0200` | Upper 16 bits of internal CLINT base address |
+| `MTIME_DIV` | `1` | `10` | Clock divider for CLINT `mtime` increment rate |
+| `ENABLE_PLIC` | `0` | `1` | Instantiate internal SiFive PLIC (`0x0c00_0000`) |
+| `ENABLE_UART` | `0` | `1` | Instantiate internal NS16550A UART (`0x1000_0000`) |
+
+## 6. Verification Suite & Benchmarks
+
+### Functional & DiffTest Coverage
+
+Every test program below is verified instruction-by-instruction against the C++17 RV32IMAC + M/S/U + Sv32 golden ISS (`tb/exn_difftest.hpp`) across 4 randomized AXI4 backpressure seeds (`0, 1, 7, 42`):
+
+- **Unit**: `exn_muldiv_tb.cpp` — 21,152 directed & randomized vectors for `exn_mul_pipe` and `exn_div`
+- **ISA & Compliance**: `smoke_rv32im.S`, `exceptions.S`, `test_isa_rv32im.S`, `test_rv32ac.S` (full RV32C + LR/SC/AMO)
+- **Privilege & MMU**: `test_priv_msu.S` (M/S/U transitions, `medeleg`/`mideleg`, `SRET`, `time` CSR), `test_sv32_mmu.S` (4KB/4MB walk, dirty L1D PTE coherence, Inst/Load/Store page faults, `SUM`)
+- **Cache Stress & C Benchmarks**: `test_cache_torture.c`, `bench_branch.S`, `bench_mem.S`, `bench_muldiv.S`, `bench_c_kernel.c`, `bench_real_suite.c`
+- **SoC & Firmware**: `test_soc_uart_plic.S` (NS16550A TX/RX + PLIC S-mode external IRQ claim/complete) and official **RustSBI v0.4.1** S-mode handoff smoke test on `Vexn_axi4_top`
+
+### Microarchitecture Speedup Progression (`seed=0`, DiffTest Verified)
 
 | Workload | Baseline (cyc / IPC) | +BPU & 1-cyc IF | +2-way L1I/L1D | +3-stage Mul (Final) | Speedup |
 | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -98,24 +94,30 @@ Measured on the built-in Verilator AXI4 burst RAM harness (`ICACHE_BURST_ENABLE=
 | `bench_muldiv.S` | 15,818 / 0.127 | 14,122 / 0.142 | 14,122 / 0.142 | 5,887 / 0.340 | **2.69x** |
 | `bench_c_kernel.c` (`-O2`) | 18,197 / 0.261 | 14,923 / 0.319 | 9,044 / 0.526 | 7,515 / 0.633 | **2.42x** |
 
-## Module Inventory
+## 7. RTL Module Inventory (23 Verilog-2005 Modules)
 
 | Module | Path | Role |
 | :--- | :--- | :--- |
-| `exn_axi4_top` | `rtl/top/exn_axi4_top.v` | Top-level AXI4 master wrapper (`clk`, `rst_n`) |
-| `exn_core` | `rtl/core/exn_core.v` | 5-stage RV32IM pipeline and control |
-| `exn_bpu` | `rtl/core/exn_bpu.v` | Branch prediction unit (32-entry BTB/BHT + 4-entry RAS) |
-| `exn_decoder` | `rtl/core/exn_decoder.v` | Instruction decoder |
-| `exn_imm_gen` | `rtl/core/exn_imm_gen.v` | Immediate generator |
-| `exn_regfile` | `rtl/core/exn_regfile.v` | 32x32 register file (`x0` hardwired zero) |
-| `exn_alu` | `rtl/core/exn_alu.v` | Integer ALU |
+| `exn_axi4_top` | `rtl/top/exn_axi4_top.v` | Top-level AXI4 master wrapper (`clk`, `rst_n`, UART, trace, perf) |
+| `exn_core` | `rtl/core/exn_core.v` | 5-stage RV32IMAC + M/S/U pipeline and control |
+| `exn_ifetch` | `rtl/core/exn_ifetch.v` | 4-halfword instruction prefetch queue with BPU fast-redirect |
+| `exn_rvc_dec` | `rtl/core/exn_rvc_dec.v` | RV32C 16-bit compressed instruction decompressor |
+| `exn_bpu` | `rtl/core/exn_bpu.v` | Halfword-indexed branch predictor (32-BTB, 32-BHT, 4-RAS) |
+| `exn_decoder` | `rtl/core/exn_decoder.v` | RV32IMAC + Zicsr + privileged instruction decoder |
+| `exn_imm_gen` | `rtl/core/exn_imm_gen.v` | Immediate sign-extension generator |
+| `exn_regfile` | `rtl/core/exn_regfile.v` | 32×32 GPR register file (`x0` hardwired zero) |
+| `exn_alu` | `rtl/core/exn_alu.v` | 32-bit integer ALU |
+| `exn_amo_alu` | `rtl/core/exn_amo_alu.v` | RV32A atomic read-modify-write ALU (`AMO*.W`) |
 | `exn_branch` | `rtl/core/exn_branch.v` | Conditional branch comparator |
-| `exn_mul_pipe` | `rtl/core/exn_mul_pipe.v` | 3-stage pipelined 32x32 multiplier |
-| `exn_div` | `rtl/core/exn_div.v` | 32-cycle restoring divider |
+| `exn_mul_pipe` | `rtl/core/exn_mul_pipe.v` | Flushable 3-stage pipelined 32×32 multiplier |
+| `exn_div` | `rtl/core/exn_div.v` | Flushable 32-cycle restoring divider |
 | `exn_muldiv` | `rtl/core/exn_muldiv.v` | RV32M execution wrapper (`exn_mul_pipe` + `exn_div`) |
-| `exn_csr` | `rtl/core/exn_csr.v` | M-mode CSR file and interrupt/exception state |
-| `exn_icache` | `rtl/cache/exn_icache.v` | 2-way set-associative instruction cache (16B lines) |
-| `exn_dcache` | `rtl/cache/exn_dcache.v` | 2-way write-back/write-allocate data cache (16B lines) |
+| `exn_csr` | `rtl/core/exn_csr.v` | M/S/U CSR file, delegation, PMP, and 64-bit counters |
+| `exn_mmu` | `rtl/mmu/exn_mmu.v` | Sv32 MMU (16-entry ITLB/DTLB + L1D-coherent 2-level PTW) |
+| `exn_icache` | `rtl/cache/exn_icache.v` | 2-way set-associative L1 I-cache (16B lines, snoopable) |
+| `exn_dcache` | `rtl/cache/exn_dcache.v` | 2-way write-back/write-allocate L1 D-cache (16B lines) |
 | `exn_axi_arbiter` | `rtl/bus/exn_axi_arbiter.v` | Concurrent read/write AXI4 arbiter with hazard guard |
-| `exn_axi_router` | `rtl/bus/exn_axi_router.v` | Local CLINT / external AXI4 address router |
-| `exn_clint` | `rtl/bus/exn_clint.v` | 64-bit `mtime` / `mtimecmp` timer |
+| `exn_axi_router` | `rtl/bus/exn_axi_router.v` | Internal CLINT/PLIC/UART vs external AXI4 router |
+| `exn_clint` | `rtl/bus/exn_clint.v` | Core-local interruptor (`msip`, 64-bit `mtime`/`mtimecmp`) |
+| `exn_plic` | `rtl/bus/exn_plic.v` | SiFive-compatible PLIC (M-mode Context 0, S-mode Context 1) |
+| `exn_uart16550` | `rtl/bus/exn_uart16550.v` | NS16550A-compatible serial controller with 16B RX FIFO |
