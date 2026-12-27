@@ -10,6 +10,10 @@ module exn_bpu #(
     output        pred_taken,
     output [31:0] pred_target,
 
+    input  [30:0] pred2_pc_hw,
+    output        pred2_taken,
+    output [31:0] pred2_target,
+
     // EX-stage resolution and training (halfword-aligned PC[31:1] / target[31:1])
     input         upd_valid,
     input  [30:0] upd_pc_hw,
@@ -56,6 +60,13 @@ module exn_bpu #(
     assign pred_taken  = btb_hit && ((hit_kind != KIND_COND) || bht_taken);
     assign pred_target = (pred_is_ret && ras_has_entry) ?
                          {ras_top_hw, 1'b0} : {btb_target[pred_idx], 1'b0};
+
+    // A second combinational lookup uses the same predictor and RAS.
+    wire [INDEX_BITS-1:0] idx2 = pred2_pc_hw[INDEX_BITS-1:0];
+    wire hit2 = btb_valid[idx2] && btb_tag[idx2] == pred2_pc_hw[30:INDEX_BITS];
+    assign pred2_taken = hit2 && (btb_kind[idx2] != KIND_COND || bht[idx2][1]);
+    assign pred2_target = (hit2 && btb_kind[idx2] == KIND_RET && ras_has_entry) ?
+                          {ras_top_hw, 1'b0} : {btb_target[idx2], 1'b0};
 
     wire [1:0] ras_next_tos = ras_tos + 2'd1;
     wire [1:0] ras_prev_tos = ras_tos - 2'd1;

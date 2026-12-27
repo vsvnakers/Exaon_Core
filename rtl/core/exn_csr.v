@@ -7,7 +7,7 @@ module exn_csr (
     input  wire        csr_we,
     input  wire        is_mret,
     input  wire        is_sret,
-    input  wire        retire_pulse,
+    input  wire [1:0]  retire_count,
     input  wire        sw_irq,
     input  wire        timer_irq,
     input  wire        ext_irq_m,
@@ -237,8 +237,8 @@ module exn_csr (
             minstret   <= 64'b0;
         end else begin
             mcycle <= mcycle + 64'd1;
-            if (retire_pulse)
-                minstret <= minstret + 64'd1;
+            if (|retire_count)
+                minstret <= minstret + {62'd0, retire_count};
 
             if (take_exception || take_irq) begin
                 if (trap_to_s) begin

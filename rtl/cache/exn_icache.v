@@ -10,6 +10,8 @@ module exn_icache #(
     output        cpu_resp_valid,
     input         cpu_resp_ready,
     output [31:0] cpu_rdata,
+    output [31:0] cpu_next_word,
+    output        cpu_wide,
     output [1:0]  cpu_resp,
     output        mem_req_valid,
     input         mem_req_ready,
@@ -33,7 +35,8 @@ module exn_icache #(
     localparam [1:0] IDLE = 2'd0, HIT_RESP = 2'd1, MISS_WAIT = 2'd2;
 
     reg [1:0]  state;
-    reg [31:0] hit_data;
+    reg [31:0] hit_data, hit_next, pending_next;
+    reg        hit_wide;
     reg [1:0]  hit_resp;
     reg [31:2] pending_addr;
     reg        pending_fill;
@@ -79,6 +82,7 @@ module exn_icache #(
     wire [TAG_BITS-1:0]   req_tag   = cpu_addr[31:INDEX_BITS+4];
     wire [INDEX_BITS+1:0] req_widx  = {req_set, req_word};
 
+    wire [INDEX_BITS+1:0] next_widx = {req_set, req_word[1], 1'b1};
     wire hit0 = cacheable(cpu_addr[31:16]) && valid0[req_set] && (tag0[req_set] == req_tag);
     wire hit1 = cacheable(cpu_addr[31:16]) && valid1[req_set] && (tag1[req_set] == req_tag);
     wire hit  = hit0 || hit1;
@@ -103,6 +107,12 @@ module exn_icache #(
     assign cpu_resp_valid = (state == HIT_RESP) ||
                             ((state == MISS_WAIT) && mem_resp_valid && mem_resp_last);
     assign cpu_rdata      = (state == HIT_RESP) ? hit_data : miss_word;
+    // Return only aligned pairs within the same line and translation.
+    // AXI refills remain four 32-bit beats. Beat 3 may bypass the fill RAM.
+    wire [31:0] miss_next = pending_addr[3] ? mem_rdata : pending_next;
+    wire miss_wide = pending_fill && !pending_addr[2];
+    assign cpu_next_word = state == HIT_RESP ? hit_next : miss_next;
+    assign cpu_wide = state == HIT_RESP ? hit_wide : miss_wide;
     assign cpu_resp       = (state == HIT_RESP) ? hit_resp : miss_resp;
 
     always @(posedge clk) begin
@@ -112,6 +122,9 @@ module exn_icache #(
             valid1        <= {SETS{1'b0}};
             lru           <= {SETS{1'b0}};
             hit_data      <= 32'b0;
+            hit_next      <= 32'b0;
+            hit_wide      <= 1'b0;
+            pending_next  <= 32'b0;
             hit_resp      <= 2'b00;
             pending_addr  <= 30'b0;
             pending_fill  <= 1'b0;
@@ -126,6 +139,10 @@ module exn_icache #(
             perf_hit  <= 1'b0;
             perf_miss <= 1'b0;
 
+            if (cpu_req_valid && cpu_req_ready && hit) begin
+                hit_wide <= !req_word[0];
+                hit_next <= hit0 ? data0[next_widx] : data1[next_widx];
+            end
             case (state)
                 IDLE: if (cpu_req_valid && cpu_req_ready) begin
                     if (hit) begin
@@ -170,6 +187,7 @@ module exn_icache #(
                 end
 
                 MISS_WAIT: if (mem_resp_valid) begin
+                    if (beat_index == 2'd1) pending_next <= mem_rdata;
                     if (pending_burst && (beat_index == pending_addr[3:2]))
                         pending_word <= mem_rdata;
                     if (mem_resp != 2'b00)
@@ -198,6 +216,8 @@ module exn_icache #(
                             state <= IDLE;
                         end else begin
                             hit_data <= miss_word;
+                            hit_next <= miss_next;
+                            hit_wide <= miss_wide;
                             hit_resp <= miss_resp;
                             state    <= HIT_RESP;
                         end

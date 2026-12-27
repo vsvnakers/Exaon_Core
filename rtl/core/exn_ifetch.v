@@ -14,6 +14,11 @@ module exn_ifetch #(
     input         bpu_pred_taken,
     input  [31:0] bpu_pred_target,
 
+    output [30:0] bpu2_pc_hw,
+    input         bpu2_taken,
+    input  [31:0] bpu2_target,
+    input  [31:0] ic_next_word,
+    input         ic_wide,
     // Word-aligned interface to exn_icache (or MMU -> exn_icache)
     output        ic_req_valid,
     input         ic_req_ready,
@@ -36,14 +41,19 @@ module exn_ifetch #(
     output [1:0]  out_fault,       // 00=none, 01=page_fault, 10=bus_fault
     output [31:0] out_fault_addr,
 
+    input         out2_ready,
+    output        out2_valid,
+    output [31:0] out2_inst,
+    output [31:0] out2_raw_inst,
+    output        out2_is_rvc,
     output        ic_pending_out,
     output [31:0] issue_pc_out
 );
-    // 4-halfword (64-bit) prefetch queue handles 16-bit RVC, 32-bit aligned,
-    // and 32-bit unaligned word-spanning instructions at 1 inst/cycle.
-    reg [15:0] q_half [0:3];
-    reg [1:0]  q_err  [0:3];
-    reg [2:0]  q_count;
+    // Eight halfwords allow two instructions to straddle a fetch block.
+    // A fault or illegal encoding is always replayed at the queue head.
+    reg [15:0] q_half [0:7];
+    reg [1:0]  q_err  [0:7];
+    reg [3:0]  q_count;
 
     reg [31:0] issue_pc;
     reg [31:2] ic_pc;
@@ -58,8 +68,8 @@ module exn_ifetch #(
     wire [1:0]  err1       = q_err[1];
     wire        head_is_16 = (head0[1:0] != 2'b11);
     wire        head_err0  = (err0 != 2'b00);
-    wire        head_ready = head_err0 ? (q_count >= 3'd1) :
-                             head_is_16 ? (q_count >= 3'd1) : (q_count >= 3'd2);
+    wire        head_ready = head_err0 ? (q_count >= 4'd1) :
+                             head_is_16 ? (q_count >= 4'd1) : (q_count >= 4'd2);
 
     wire [31:0] rvc_inst32;
     wire        rvc_illegal;
@@ -88,89 +98,78 @@ module exn_ifetch #(
     assign ic_pending_out  = ic_pending;
     assign issue_pc_out    = issue_pc;
 
-    wire out_fire      = out_valid && out_ready;
-    wire bpu_redirect  = out_fire && out_pred_taken;
-    wire any_redirect  = ext_redirect || bpu_redirect;
-    wire [31:0] redir_pc = ext_redirect ? ext_redirect_pc : out_pred_target;
+    wire [15:0] second_lo = head_is_16 ? q_half[1] : q_half[2];
+    wire [15:0] second_hi = head_is_16 ? q_half[2] : q_half[3];
+    wire [31:0] expanded2;
+    wire illegal2;
+    exn_rvc_dec dec2(.inst16(second_lo), .inst32(expanded2), .illegal(illegal2));
+    assign out2_is_rvc = second_lo[1:0] != 2'b11;
+    assign out2_raw_inst = out2_is_rvc ? {16'b0, second_lo} : {second_hi, second_lo};
+    assign out2_inst = out2_is_rvc ? expanded2 : out2_raw_inst;
+    wire [3:0] first_len = (head_err0 || out_is_rvc) ? 4'd1 : 4'd2;
+    wire [3:0] both_len = first_len + (out2_is_rvc ? 4'd1 : 4'd2);
+    wire second_fault = head_is_16 ? (|q_err[1] || (!out2_is_rvc && |q_err[2])) :
+                                     (|q_err[2] || (!out2_is_rvc && |q_err[3]));
+    assign bpu2_pc_hw = issue_pc[31:1] + (out_is_rvc ? 31'd1 : 31'd2);
+    assign out2_valid = out_valid && !out_pred_taken && !out_rvc_illegal && !has_err0 &&
+                        !has_err1 && q_count >= both_len && !second_fault &&
+                        !(out2_is_rvc && illegal2);
+    wire out_fire = out_valid && out_ready;
+    wire two = out_fire && out2_ready && out2_valid;
+    wire bpu_redirect = (out_fire && out_pred_taken) || (two && bpu2_taken);
+    wire any_redirect = ext_redirect || bpu_redirect;
+    wire [31:0] redir_pc = ext_redirect ? ext_redirect_pc :
+                          two ? bpu2_target : out_pred_target;
 
-    wire [2:0] pop_cnt = (!out_fire || any_redirect) ? 3'd0 :
-                         (head_err0 || head_is_16)   ? 3'd1 : 3'd2;
-    wire [2:0] rem_cnt = q_count - pop_cnt;
-
-    wire [2:0] resp_push_cnt = ic_req_skip_q ? 3'd1 : 3'd2;
-    wire       resp_can_fit  = (rem_cnt + resp_push_cnt) <= 3'd4;
-    assign ic_resp_ready     = ic_drop || any_redirect || resp_can_fit;
-    wire       ic_resp_fire  = ic_resp_valid && ic_resp_ready;
-    wire       ic_resp_keep  = ic_resp_fire && !ic_drop && !any_redirect;
-
-    wire [2:0] push_cnt      = ic_resp_keep ? resp_push_cnt : 3'd0;
-    wire [2:0] next_q_count  = any_redirect ? 3'd0 : (rem_cnt + push_cnt);
+    wire [3:0] pop_cnt = !out_fire || any_redirect ? 4'd0 : two ? both_len : first_len;
+    wire [3:0] rem_cnt = q_count - pop_cnt;
+    wire wide = ic_wide && ic_resp_err == 0;
+    wire [3:0] resp_len = (wide ? 4'd4 : 4'd2) - {3'd0, ic_req_skip_q};
+    assign ic_resp_ready = ic_drop || any_redirect || (rem_cnt + resp_len <= 4'd8);
+    wire ic_resp_fire = ic_resp_valid && ic_resp_ready;
+    wire ic_resp_keep = ic_resp_fire && !ic_drop && !any_redirect;
+    wire [3:0] push_cnt = ic_resp_keep ? resp_len : 4'd0;
+    wire [3:0] next_q_count = rem_cnt + push_cnt;
 
     wire ic_slot_free = !ic_pending || (ic_resp_fire && !ic_drop);
     wire bpu_fast_req = bpu_redirect && !ext_redirect;
+    wire [31:2] next_word = ic_pc + {29'd0, ic_resp_keep && wide};
     assign ic_req_valid = ic_slot_free && !ic_drop && !hold_fetch && !ext_redirect &&
-                          (bpu_fast_req || (next_q_count <= 3'd2));
-    assign ic_req_addr  = bpu_fast_req ? {out_pred_target[31:2], 2'b00} : {ic_pc, 2'b00};
-    wire ic_accept      = ic_req_valid && ic_req_ready;
+                          (bpu_fast_req || next_q_count <= 4'd4);
+    assign ic_req_addr = bpu_fast_req ? {redir_pc[31:2], 2'b00} : {next_word, 2'b00};
+    wire ic_accept = ic_req_valid && ic_req_ready;
 
-    // Shift-out + append next-state queue calculation
-    reg [15:0] s_half [0:3];
-    reg [1:0]  s_err  [0:3];
-    reg [15:0] n_half [0:3];
-    reg [1:0]  n_err  [0:3];
-
+    wire [63:0] incoming = {ic_next_word, ic_resp_rdata};
+    reg [15:0] n_half [0:7];
+    reg [1:0] n_err [0:7];
+    wire [31:0] int_pop = {28'b0, pop_cnt};
+    wire [31:0] int_rem = {28'b0, rem_cnt};
+    wire [31:0] int_skip = {31'b0, ic_req_skip_q};
     integer k;
     always @(*) begin
-        for (k = 0; k < 4; k = k + 1) begin
-            s_half[k] = 16'b0;
-            s_err[k]  = 2'b00;
-        end
-        case (pop_cnt)
-            3'd0: begin
-                s_half[0] = q_half[0]; s_err[0] = q_err[0];
-                s_half[1] = q_half[1]; s_err[1] = q_err[1];
-                s_half[2] = q_half[2]; s_err[2] = q_err[2];
-                s_half[3] = q_half[3]; s_err[3] = q_err[3];
-            end
-            3'd1: begin
-                s_half[0] = q_half[1]; s_err[0] = q_err[1];
-                s_half[1] = q_half[2]; s_err[1] = q_err[2];
-                s_half[2] = q_half[3]; s_err[2] = q_err[3];
-            end
-            default: begin // pop_cnt == 2
-                s_half[0] = q_half[2]; s_err[0] = q_err[2];
-                s_half[1] = q_half[3]; s_err[1] = q_err[3];
-            end
-        endcase
-
-        for (k = 0; k < 4; k = k + 1) begin
-            n_half[k] = s_half[k];
-            n_err[k]  = s_err[k];
-        end
-
-        if (ic_resp_keep) begin
-            if (ic_req_skip_q) begin
-                n_half[rem_cnt[1:0]] = ic_resp_rdata[31:16];
-                n_err[rem_cnt[1:0]]  = ic_resp_err;
-            end else begin
-                n_half[rem_cnt[1:0]]        = ic_resp_rdata[15:0];
-                n_err[rem_cnt[1:0]]         = ic_resp_err;
-                n_half[rem_cnt[1:0] + 2'd1] = ic_resp_rdata[31:16];
-                n_err[rem_cnt[1:0] + 2'd1]  = ic_resp_err;
+        for (k = 0; k < 8; k = k+1) begin
+            n_half[k] = 0;
+            n_err[k] = 0;
+            if (k < rem_cnt) begin
+                n_half[k] = q_half[k + int_pop];
+                n_err[k] = q_err[k + int_pop];
+            end else if (k < next_q_count) begin
+                n_half[k] = incoming[16*(k - int_rem + int_skip) +: 16];
+                n_err[k] = ic_resp_err;
             end
         end
     end
 
     always @(posedge clk) begin
         if (rst) begin
-            q_count         <= 3'd0;
+            q_count         <= 4'd0;
             issue_pc        <= RESET_PC;
             ic_pc           <= RESET_PC[31:2];
             first_half_skip <= RESET_PC[1];
             ic_pending      <= 1'b0;
             ic_drop         <= 1'b0;
             ic_req_skip_q   <= 1'b0;
-            for (k = 0; k < 4; k = k + 1) begin
+            for (k = 0; k < 8; k = k + 1) begin
                 q_half[k] <= 16'b0;
                 q_err[k]  <= 2'b00;
             end
@@ -184,12 +183,12 @@ module exn_ifetch #(
             end
 
             if (any_redirect) begin
-                q_count  <= 3'd0;
+                q_count  <= 4'd0;
                 issue_pc <= redir_pc;
                 if (bpu_fast_req && ic_accept) begin
-                    ic_req_skip_q   <= out_pred_target[1];
+                    ic_req_skip_q   <= redir_pc[1];
                     first_half_skip <= 1'b0;
-                    ic_pc           <= out_pred_target[31:2] + 30'd1;
+                    ic_pc           <= redir_pc[31:2] + 30'd1;
                 end else begin
                     ic_pc           <= redir_pc[31:2];
                     first_half_skip <= redir_pc[1];
@@ -200,15 +199,17 @@ module exn_ifetch #(
                 if (ic_accept) begin
                     ic_req_skip_q   <= first_half_skip;
                     first_half_skip <= 1'b0;
-                    ic_pc           <= ic_pc + 30'd1;
+                    ic_pc           <= next_word + 30'd1;
+                end else begin
+                    ic_pc           <= next_word;
                 end
                 q_count <= next_q_count;
-                for (k = 0; k < 4; k = k + 1) begin
+                for (k = 0; k < 8; k = k + 1) begin
                     q_half[k] <= n_half[k];
                     q_err[k]  <= n_err[k];
                 end
                 if (out_fire) begin
-                    issue_pc <= issue_pc + (out_is_rvc ? 32'd2 : 32'd4);
+                    issue_pc <= issue_pc + {27'd0, pop_cnt, 1'b0};
                 end
             end
         end

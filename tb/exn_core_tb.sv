@@ -16,6 +16,12 @@ module exn_core_tb #(
     output logic        retire_wen_o,
     output logic [4:0]  retire_rd_o,
     output logic [31:0] retire_wdata_o,
+    output logic retire2_valid_o,
+    output logic [31:0] retire2_pc_o,
+    output logic [31:0] retire2_inst_o,
+    output logic retire2_wen_o,
+    output logic [4:0] retire2_rd_o,
+    output logic [31:0] retire2_wdata_o,
     output logic        retire_trap_o,
     output logic        retire_irq_o,
     output logic [31:0] retire_trap_pc_o,
@@ -26,7 +32,15 @@ module exn_core_tb #(
     output logic        perf_dcache_hit_o,
     output logic        perf_dcache_miss_o,
     output logic        perf_branch_resolved_o,
-    output logic        perf_branch_mispred_o
+    output logic        perf_branch_mispred_o,
+    output logic [2:0]  perf_issue_o,
+    output logic        perf_mul_pair_o,
+    output logic        perf_load_bypass_o,
+    output logic        perf_scan_o,
+    output logic        perf_flush_o,
+    output logic        perf_write_o,
+    output logic [31:0] fence_ram_a_o,
+    output logic [31:0] fence_ram_b_o
 );
     localparam [31:0] MEM_SIZE = MEM_WORDS * 4;
 
@@ -137,6 +151,12 @@ module exn_core_tb #(
         .retire_wen           (retire_wen),
         .retire_rd            (retire_rd),
         .retire_wdata         (retire_wdata),
+        .retire2_valid         (retire2_valid_o),
+        .retire2_pc            (retire2_pc_o),
+        .retire2_inst          (retire2_inst_o),
+        .retire2_wen           (retire2_wen_o),
+        .retire2_rd            (retire2_rd_o),
+        .retire2_wdata         (retire2_wdata_o),
         .retire_trap          (retire_trap),
         .retire_irq           (retire_irq),
         .retire_trap_pc       (retire_trap_pc),
@@ -154,6 +174,72 @@ module exn_core_tb #(
 
     logic [31:0] mem [0:MEM_WORDS-1];
     string       hex_file;
+    // Observe backing RAM directly so cached loads cannot mask a bad writeback.
+    assign fence_ram_a_o = mem['h3ff0 >> 2];
+    assign fence_ram_b_o = mem['h4ff0 >> 2];
+
+    // A product and its original instruction must reach WB together.
+    wire wb_is_mul = dut.u_core.wb_valid &&
+                     dut.u_core.wb_inst[6:0] == 7'h33 &&
+                     dut.u_core.wb_inst[31:25] == 7'h01 && !dut.u_core.wb_inst[14];
+    always @(posedge clk) begin
+        if (rst_n && retire2_valid_o && (!retire_valid || retire_trap || retire_ebreak ||
+            retire2_pc_o != retire_pc + (retire_inst[1:0] == 3 ? 4 : 2) ||
+            (retire_wen && retire2_wen_o && retire2_rd_o == retire_rd)))
+            $fatal(1, "Invalid dual commit at %h", retire_pc);
+        if (rst_n && dut.u_core.u_ifetch.q_count > 8) $fatal(1, "IF queue overflow");
+        if (rst_n && ((dut.u_core.ex2_valid && !dut.u_core.ex_valid) ||
+                      (dut.u_core.mem2_valid && !dut.u_core.mem_valid) ||
+                      (dut.u_core.wb2_valid && !dut.u_core.wb_valid) ||
+                      (dut.u_core.commit2_valid && !dut.u_core.commit_valid)))
+            $fatal(1, "Orphaned second slot");
+        if (rst_n && dut.u_core.late3 &&
+            (dut.u_core.wb_tag == 0 || dut.u_core.wb_tag != dut.u_core.ex2_inst[19:15]))
+            $fatal(1, "Missing slot 2 late rs1");
+        if (rst_n && dut.u_core.late4 &&
+            (dut.u_core.wb_tag == 0 || dut.u_core.wb_tag != dut.u_core.ex2_inst[24:20]))
+            $fatal(1, "Missing slot 2 late rs2");
+        if (rst_n && dut.u_core.mul_done != wb_is_mul)
+            $fatal(1, "Multiplier/WB mismatch at pc=%h", dut.u_core.wb_pc);
+        if (rst_n && dut.u_core.ex_late1 &&
+            (dut.u_core.wb_tag == 0 || dut.u_core.wb_tag != dut.u_core.ex_inst[19:15]))
+            $fatal(1, "Missing late rs1 at pc=%h", dut.u_core.ex_pc);
+        if (rst_n && dut.u_core.ex_late2 &&
+            (dut.u_core.wb_tag == 0 || dut.u_core.wb_tag != dut.u_core.ex_inst[24:20]))
+            $fatal(1, "Missing late rs2 at pc=%h", dut.u_core.ex_pc);
+    end
+
+    // Sample the pre-edge issue decision once per cycle. Keep instrumentation
+    // in the harness so the synthesized core and its port list stay unchanged.
+    always_ff @(posedge clk) begin
+        if (dut.u_core.id_advance)
+            perf_issue_o <= 0;
+        else if (dut.u_core.redirect_any)
+            perf_issue_o <= 1;
+        else if (!dut.u_core.mem_ready)
+            perf_issue_o <= 2;
+        else if (dut.u_core.ex_valid && dut.u_core.ex_mext &&
+                 (!dut.u_core.ex_ready_value || (dut.u_core.id_valid && dut.u_core.data_stall)))
+            perf_issue_o <= 3;
+        else if (dut.u_core.dcache_flush_req || dut.u_core.dcache_flush_done)
+            perf_issue_o <= 4;
+        else if (dut.u_core.id_valid && dut.u_core.data_stall)
+            perf_issue_o <= 5;
+        else if (dut.u_core.if_hold_fetch || dut.u_core.id_valid)
+            perf_issue_o <= 6;
+        else
+            perf_issue_o <= 7;
+
+        perf_mul_pair_o <= dut.u_core.ex_transfer && dut.u_core.ex_mul &&
+                           dut.u_core.mem_valid && dut.u_core.mem_mul;
+        perf_load_bypass_o <= (dut.u_core.ex_late1 || dut.u_core.ex_late2) &&
+                              dut.u_core.wb_inst[6:0] == 7'h03;
+        perf_scan_o <= (dut.u_core.u_dcache.state == dut.u_core.u_dcache.S_FLUSH_SCAN)
+                       && (dut.u_core.u_dcache.flush_ptr == 0);
+        perf_flush_o <= dut.u_core.dcache_flush_done;
+        perf_write_o <= m_axi_awvalid && m_axi_awready;
+    end
+
     int unsigned seed;
     int unsigned max_cycles;
     logic [31:0] prng;
@@ -257,7 +343,7 @@ module exn_core_tb #(
             prng        <= xorshift32(prng);
             cycle_count <= cycle_count + 1;
             if (retire_valid)
-                retire_count <= retire_count + 1;
+                retire_count <= retire_count + 1 + {31'b0,retire2_valid_o};
 
             // Read channel
             if (rd_valid_q && m_axi_rready)

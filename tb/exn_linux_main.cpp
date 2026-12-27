@@ -264,6 +264,7 @@ int main(int argc, char **argv) {
     ++cycles;
 
     if (dut.retire_valid)         ++retired;
+    if (dut.retire2_valid)        ++retired;
     if (dut.retire_trap)          ++traps;
     if (dut.perf_icache_hit)      ++ic_hits;
     if (dut.perf_icache_miss)     ++ic_misses;

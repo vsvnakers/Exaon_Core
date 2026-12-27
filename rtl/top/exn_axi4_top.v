@@ -7,7 +7,8 @@ module exn_axi4_top #(
     parameter [15:0] CLINT_BASE_HI       = 16'h0200,
     parameter        MTIME_DIV           = 1,
     parameter        ENABLE_PLIC         = 0,
-    parameter        ENABLE_UART         = 0
+    parameter        ENABLE_UART         = 0,
+    parameter        DUAL_ISSUE          = 1
 )(
     input         clk,
     input         rst_n,
@@ -66,6 +67,12 @@ module exn_axi4_top #(
     output        retire_wen,
     output [4:0]  retire_rd,
     output [31:0] retire_wdata,
+    output retire2_valid,
+    output [31:0] retire2_pc,
+    output [31:0] retire2_inst,
+    output retire2_wen,
+    output [4:0] retire2_rd,
+    output [31:0] retire2_wdata,
     output        retire_trap,
     output        retire_irq,
     output [31:0] retire_trap_pc,
@@ -98,6 +105,7 @@ module exn_axi4_top #(
     exn_core #(
         .RESET_PC            (RESET_PC),
         .ICACHE_INDEX_BITS   (ICACHE_INDEX_BITS),
+        .DUAL_ISSUE          (DUAL_ISSUE),
         .ICACHE_BURST_ENABLE (ICACHE_BURST_ENABLE),
         .DCACHE_INDEX_BITS   (DCACHE_INDEX_BITS),
         .ENABLE_CLINT        (ENABLE_CLINT),
@@ -122,6 +130,12 @@ module exn_axi4_top #(
         .retire_wen           (retire_wen),
         .retire_rd            (retire_rd),
         .retire_wdata         (retire_wdata),
+        .retire2_valid         (retire2_valid),
+        .retire2_pc            (retire2_pc),
+        .retire2_inst          (retire2_inst),
+        .retire2_wen           (retire2_wen),
+        .retire2_rd            (retire2_rd),
+        .retire2_wdata         (retire2_wdata),
         .retire_trap          (retire_trap),
         .retire_irq           (retire_irq),
         .retire_trap_pc       (retire_trap_pc),

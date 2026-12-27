@@ -144,7 +144,11 @@ s_entry:
     li   s5, 0
     .option push
     .option norvc
+    li   s8, 3
     lw   t0, 0(s4)              # MUST fault scause=13 (SUM=0)
+    mul  s8, s8, s8             # Squash younger MUL, execute once after SRET
+    li   t1, 9
+    bne  s8, t1, fail
     .option pop
     li   t1, 13
     bne  s5, t1, fail
