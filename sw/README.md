@@ -39,24 +39,14 @@ sw/
 Prerequisites: Rust toolchain with `riscv32imac-unknown-none-elf` target, `dtc`, and Verilator.
 
 ```sh
-# 1. Build the fast 64MB Verilator SoC simulator
-make sim-linux
+# One-command reproducible build & boot of DTB + official RustSBI on Exaon Core
+make sim-rustsbi
 
-# 2. Compile Device Tree
-dtc -I dts -O dtb -o build/exaon.dtb sw/dts/exaon.dts
-
-# 3. Build official RustSBI firmware (rustsbi 0.4)
-rustup target add riscv32imac-unknown-none-elf
-(cd sw/rustsbi-exaon && cargo build --release)
-riscv64-unknown-elf-objcopy -O binary \
-    sw/rustsbi-exaon/target/riscv32imac-unknown-none-elf/release/rustsbi-exaon \
-    build/rustsbi-exaon.bin
-
-# 4. Boot RustSBI + Kernel + DTB on Exaon Core
+# Or boot RustSBI with your own RV32IMAC Sv32 Linux Image:
 ./build/verilator/linux/Vexn_axi4_top \
-    --bios build/rustsbi-exaon.bin \
+    --bios build/sw/rustsbi-exaon.bin \
     --kernel /path/to/Image \
-    --dtb build/exaon.dtb \
+    --dtb build/sw/exaon.dtb \
     --max-cycles 200000000
 ```
 

@@ -1,25 +1,41 @@
-ROOT          := $(abspath ../..)
-VERILATOR     ?= verilator
-CROSS_COMPILE ?= riscv64-unknown-elf-
-BUILD_DIR     ?= $(ROOT)/build/verilator
-TRACE         ?= 0
-SEEDS         ?= 0 1 7 42
+ROOT      := $(abspath ../..)
+VERILATOR ?= verilator
+BUILD_DIR ?= $(ROOT)/build/verilator
+TRACE     ?= 0
+SEEDS     ?= 0 1 7 42
+
+# Auto-detect installed RISC-V toolchain prefix across Linux distributions
+ifndef CROSS_COMPILE
+CROSS_COMPILE := $(shell \
+	for p in riscv64-unknown-elf- riscv32-unknown-elf- riscv64-linux-gnu- riscv32-linux-gnu- riscv-none-elf-; do \
+		if command -v $${p}gcc >/dev/null 2>&1; then echo $$p; break; fi; \
+	done)
+ifeq ($(CROSS_COMPILE),)
+CROSS_COMPILE := riscv64-unknown-elf-
+endif
+endif
 
 CC      := $(CROSS_COMPILE)gcc
 OBJCOPY := $(CROSS_COMPILE)objcopy
 RTL     := $(addprefix $(ROOT)/,$(shell cat $(ROOT)/rtl/filelist.f))
 
-ASFLAGS := -march=rv32imac_zicsr_zifencei -mabi=ilp32 -nostdlib -nostartfiles \
-           -Wl,-T,$(ROOT)/tb/programs/link.ld
-CFLAGS  := -march=rv32imac_zicsr_zifencei -mabi=ilp32 -O2 -ffreestanding \
-           -fno-builtin -nostdlib -nostartfiles -Wl,-T,$(ROOT)/tb/programs/link.ld
+# Probe Zicsr/Zifencei extension flag (required by binutils >= 2.38, unsupported by older GCC)
+ISA_ARCH := $(shell echo '' | $(CC) -march=rv32imac_zicsr_zifencei -mabi=ilp32 -x c -c - -o /dev/null 2>/dev/null \
+	&& echo rv32imac_zicsr_zifencei || echo rv32imac)
+
+ASFLAGS := -march=$(ISA_ARCH) -mabi=ilp32 -fno-pie -no-pie -static -nostdlib -nostartfiles \
+           -Wl,--build-id=none -Wl,-T,$(ROOT)/tb/programs/link.ld
+CFLAGS  := -march=$(ISA_ARCH) -mabi=ilp32 -O2 -ffreestanding -fno-builtin \
+           -fno-pie -no-pie -static -nostdlib -nostartfiles \
+           -Wl,--build-id=none -Wl,-T,$(ROOT)/tb/programs/link.ld
 
 ASM_PROGS := smoke_rv32im exceptions test_isa_rv32im test_rv32ac test_priv_msu test_sv32_mmu bench_branch bench_mem bench_muldiv
 C_PROGS   := bench_c_kernel test_cache_torture bench_real_suite
 PROGS     := $(ASM_PROGS) $(C_PROGS)
 HEXES     := $(addprefix $(BUILD_DIR)/programs/,$(addsuffix .hex,$(PROGS)))
 
-VFLAGS_COMMON := --cc --exe --build -j 0
+NPROC         := $(shell nproc 2>/dev/null || echo 4)
+VFLAGS_COMMON := --cc --exe --build -j $(NPROC)
 ifeq ($(TRACE),1)
 CORE_DIR    := $(BUILD_DIR)/core_trace
 VFLAGS_CORE := $(VFLAGS_COMMON) --trace

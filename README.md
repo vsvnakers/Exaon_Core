@@ -56,16 +56,22 @@ docs/
 └── assets/              # Vector SVG architecture and privilege/MMU flow diagrams
 ```
 
-## Quick Start
+## Quick Start (Linux)
 
-Requires Verilator, a C++17 compiler, and a RISC-V bare-metal toolchain (`riscv64-unknown-elf-gcc` or `riscv32-unknown-elf-gcc`).
+Requires Verilator (`>= 5.0`), a C++17 compiler, and any standard Linux RISC-V GCC (`riscv64-unknown-elf-`, `riscv32-unknown-elf-`, `riscv64-linux-gnu-`, or `riscv-none-elf-` — auto-detected by `Makefile`, including automatic `Zicsr`/`Zifencei` flag probing across GCC 10–15).
 
 ```sh
+# Check local Linux toolchain & EDA versions
+make doctor
+
 # RTL & emulation lint + mul/div unit test + 12-program DiffTest + SoC UART/PLIC test
 make test
 
 # Build & run 64MB Verilator SoC simulator (4KB L1I/L1D, CLINT, PLIC, NS16550A)
 make sim-linux
+
+# Build DTB + official RustSBI firmware and boot it on Exaon Core
+make sim-rustsbi
 
 # Generate VCD waveforms (build/verilator/*_seed0.vcd)
 make wave
@@ -83,6 +89,16 @@ make zebu
 
 # cocotb smoke test
 make cocotb
+```
+
+### Reproducible Linux Container (`Dockerfile`)
+
+To reproduce the exact Ubuntu 24.04 + Verilator + Yosys + RISC-V GCC + RustSBI + FuseSoC environment on any Linux host:
+
+```sh
+docker build -t exaon-dev .
+docker run --rm -it -v "$PWD":/workspace exaon-dev make test
+docker run --rm -it -v "$PWD":/workspace exaon-dev make sim-rustsbi
 ```
 
 Each EDA flow can also be invoked independently under `flows/<tool>/`. For RustSBI firmware, Device Tree, Linux kernel config, and optional BusyBox submodule integration, see [sw/README.md](sw/README.md).

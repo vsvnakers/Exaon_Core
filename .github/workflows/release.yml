@@ -51,6 +51,7 @@ jobs:
           TAG="${{ steps.meta.outputs.tag }}"
           make test
           make synth
+          make dtb firmware
 
           mkdir -p dist/rtl-pkg/exaon-rtl-${TAG}
           cp -r rtl docs LICENSE exaon_core.core README.md dist/rtl-pkg/exaon-rtl-${TAG}/
@@ -58,11 +59,7 @@ jobs:
           tar -C dist/rtl-pkg -czf dist/exaon-rtl-${TAG}.tar.gz exaon-rtl-${TAG}
 
           mkdir -p dist/sim-pkg/exaon-sim-linux-x86_64-${TAG}
-          dtc -I dts -O dtb -o dist/sim-pkg/exaon-sim-linux-x86_64-${TAG}/exaon.dtb sw/dts/exaon.dts
-          (cd sw/rustsbi-exaon && cargo build --release)
-          riscv64-unknown-elf-objcopy -O binary \
-            sw/rustsbi-exaon/target/riscv32imac-unknown-none-elf/release/rustsbi-exaon \
-            dist/sim-pkg/exaon-sim-linux-x86_64-${TAG}/rustsbi-exaon.bin
+          cp build/sw/exaon.dtb build/sw/rustsbi-exaon.bin dist/sim-pkg/exaon-sim-linux-x86_64-${TAG}/
           cp build/verilator/linux/Vexn_axi4_top dist/sim-pkg/exaon-sim-linux-x86_64-${TAG}/
           cp build/verilator/programs/test_soc_uart_plic.bin dist/sim-pkg/exaon-sim-linux-x86_64-${TAG}/
 
