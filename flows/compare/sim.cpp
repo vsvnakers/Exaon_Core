@@ -1,0 +1,100 @@
+// Same single-outstanding AXI RAM for both cores. Address accepted on edge n,
+// first beat on n+1, then one beat/cycle. Independent read and write channels.
+#ifdef CVA6
+#include "Vcv.h"
+using Core = Vcv;
+#else
+#include "Vexn_axi4_top.h"
+using Core = Vexn_axi4_top;
+#endif
+#include <cstdio>
+#include <cstdlib>
+#include <cstdint>
+#include <vector>
+#include <fstream>
+
+constexpr uint32_t base = 0x80000000, io = 0x40000000;
+struct Burst {
+    uint32_t addr = 0;
+    int beats = 0, id = 0, step = 0;
+    void start(uint64_t a, int len, int size, int burst, int tag) {
+        if (size > 2 || (len && burst != 1) || a > UINT32_MAX) {
+            fprintf(stderr,"Unsupported AXI burst %llx len=%d size=%d burst=%d\n",
+                    (unsigned long long)a,len,size,burst);
+            exit(2);
+        }
+        addr = a;
+        beats = len+1;
+        step = 1<<size;
+        id = tag;
+    }
+    void next() { addr += step; --beats; }
+};
+int main(int argc,char **argv) {
+    if (argc != 2) return 2;
+    Verilated::commandArgs(argc,argv);
+    Core d;
+    std::vector<uint32_t> ram(1024*1024);
+    std::ifstream in(argv[1],std::ios::binary);
+    in.read(reinterpret_cast<char*>(ram.data()),ram.size()*4);
+    if (!in.eof() || !in.gcount()) return 2;
+    Burst rd,wr;
+    bool b=false, done=false;
+    uint32_t result[8]={}, data=0;
+    unsigned reads=0,writes=0;
+    d.m_axi_rresp=d.m_axi_bresp=0;
+#ifndef CVA6
+    d.uart_rx_valid=d.uart_rx_data=0;
+#endif
+    for(int t=-10;t<50000000 && !Verilated::gotFinish();++t) {
+        d.clk=0; d.rst_n=t>=0;
+        d.m_axi_arready=!rd.beats;
+        d.m_axi_rvalid=rd.beats!=0;
+        d.m_axi_rdata=data;
+        d.m_axi_rid=rd.id;
+        d.m_axi_rlast=rd.beats==1;
+        d.m_axi_awready=!wr.beats&&!b;
+        d.m_axi_wready=wr.beats!=0;
+        d.m_axi_bvalid=b;
+        d.m_axi_bid=wr.id;
+        d.eval();
+        if(t>=0) {
+            if(d.m_axi_rvalid && d.m_axi_rready) rd.next();
+            if(d.m_axi_arvalid && d.m_axi_arready) {
+                rd.start(d.m_axi_araddr,d.m_axi_arlen,d.m_axi_arsize,d.m_axi_arburst,d.m_axi_arid);
+                ++reads;
+            }
+            if(b && d.m_axi_bready) b=false;
+            if(d.m_axi_awvalid && d.m_axi_awready) {
+                wr.start(d.m_axi_awaddr,d.m_axi_awlen,d.m_axi_awsize,d.m_axi_awburst,d.m_axi_awid);
+                ++writes;
+            }
+            if(d.m_axi_wvalid && d.m_axi_wready) {
+                if((wr.beats==1)!=bool(d.m_axi_wlast)) return 3;
+                if(wr.addr>=io && wr.addr<io+32 && d.m_axi_wstrb==15) {
+                    result[(wr.addr-io)/4]=d.m_axi_wdata;
+                    done=wr.addr==io;
+                } else {
+                    auto &word=ram.at((wr.addr-base)/4);
+                    for(int i=0;i<4;++i) if(d.m_axi_wstrb>>i&1) {
+                        uint32_t mask=255u<<(8*i);
+                        word=(word&~mask)|(d.m_axi_wdata&mask);
+                    }
+                }
+                wr.next();
+                b=!wr.beats;
+            }
+            if(rd.beats && (!d.m_axi_rvalid || d.m_axi_rready))
+                data=ram.at((rd.addr-base)/4);
+        }
+        d.clk=1; d.eval();
+        if(done) {
+            d.final();
+            printf("status=%u cycles=%u retired=%u crc=%x boot=%d reads=%u writes=%u\n",
+                   result[0],result[1],result[2],result[3],t,reads,writes);
+            return result[0] || !result[1] || !result[2];
+        }
+    }
+    fprintf(stderr,"Timeout rd=%x wr=%x reads=%u writes=%u\n",rd.addr,wr.addr,reads,writes);
+    return 1;
+}

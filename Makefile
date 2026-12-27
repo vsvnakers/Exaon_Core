@@ -84,3 +84,21 @@ cocotb:
 
 clean:
 	rm -rf $(BUILD_DIR) flows/cocotb/results.xml flows/cocotb/__pycache__
+
+.PHONY: compare compare-setup compare-rtl compare-programs
+compare-setup:
+	bash flows/compare/setup.sh
+
+compare-rtl: compare-setup
+	bash flows/compare/rtl.sh
+
+compare-programs: compare-setup
+	bash flows/compare/programs.sh
+
+compare: compare-rtl compare-programs
+	python3 flows/compare/run.py
+
+.PHONY: pairing
+pairing: compare-programs
+	bash flows/pairing/rtl.sh
+	python3 flows/pairing/run.py
