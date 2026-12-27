@@ -6,27 +6,27 @@
 [![RTL](https://img.shields.io/badge/RTL-Verilog--2005-10b981.svg)](rtl/filelist.f)
 [![FuseSoC](https://img.shields.io/badge/FuseSoC-CAPI%3D2-8b5cf6.svg)](exaon_core.core)
 
-Exaon Core is a synthesizable **RV32IMAC + Zicsr + Zifencei** scalar processor core and minimal Linux-capable SoC with an AXI4 master interface, written in pure Verilog-2001/2005 (`exn_*`). It supports **M/S/U privilege modes**, an **Sv32 MMU** with hardware page-table walking, **CLINT**, **SiFive PLIC**, and **NS16550A UART**, and serves as the scalar compute and control core for an extensible heterogeneous SoC platform.
+Exaon Core is a synthesizable **RV32IMAC + Zicsr + Zifencei** asymmetric dual-issue processor core and minimal Linux-capable SoC with an AXI4 master interface, written in pure Verilog-2001/2005 (`exn_*`). It supports **M/S/U privilege modes**, an **Sv32 MMU** with hardware page-table walking, **CLINT**, **SiFive PLIC**, and **NS16550A UART**, and serves as the scalar compute and control core for an extensible heterogeneous SoC platform.
 
 ![Exaon Core SoC & Microarchitecture](docs/assets/exaon_soc_architecture.svg)
 
 ## Key Features
 
 - **ISA & Privilege**: **RV32IMAC + Zicsr + Zifencei** with **M/S/U privilege modes**, trap delegation (`medeleg`/`mideleg`), full Supervisor CSRs (`sstatus`/`sie`/`sip`/`stvec`/`sscratch`/`sepc`/`scause`/`stval`/`satp`), PMP (`pmpcfg0`/`pmpaddr0..3`), `SRET`, `SFENCE.VMA`, `WFI`, and 64-bit `mcycle`/`minstret`/`time` counters
-- **5-Stage Pipeline**: In-order `IF -> ID -> EX -> MEM -> WB` pipeline with full EX/MEM/WB forwarding, 4-halfword `exn_ifetch` prefetch queue + RV32C 16-bit decompressor (`exn_rvc_dec`), and atomic `LR.W`/`SC.W`/`AMO*.W` RMW execution (`exn_amo_alu`)
+- **6-Stage Pipeline**: In-order `IF -> ID -> EX -> MEM -> WB -> COMMIT` pipeline with full EX/MEM/WB forwarding, 8-halfword `exn_ifetch` prefetch queue + RV32C 16-bit decompressor (`exn_rvc_dec`), and atomic `LR.W`/`SC.W`/`AMO*.W` RMW execution (`exn_amo_alu`)
 - **Branch Prediction**: `exn_bpu` with halfword-indexed 32-entry BTB, 2-bit saturating BHT, 4-entry RAS, and same-cycle predicted-taken fetch redirect
-- **Multiply / Divide**: Flushable 3-stage pipelined 32x32 multiplier (`exn_mul_pipe`) + standalone 32-cycle restoring divider (`exn_div`)
+- **Multiply / Divide**: A stage-indexed scoreboard tracks pending writes. The core accepts independent multiplies on consecutive cycles and forwards load and multiply results from WB to EX. Division uses a blocking 32-cycle restoring divider.
 - **Sv32 MMU**: `exn_mmu` with 16-entry fully-associative ITLB and 16-entry DTLB, 0-cycle hit pass-through, 4KB/4MB megapage 2-level hardware PTW walking coherently through L1D, and `SUM`/`MXR`/`MPRV`/`A`/`D` checks
 - **Caches**: 2-way set-associative 16B-line L1 I-cache (`exn_icache`) with store snooping and 2-way Write-Back / Write-Allocate L1 D-cache (`exn_dcache`) with uncached MMIO bypass and `FENCE`/`FENCE.I` dirty flush
 - **SoC Peripherals & Bus**: AXI4 master top (`exn_axi4_top`) with concurrent read/write arbitration (`exn_axi_arbiter`), 4-beat INCR bursts, and optional integrated `exn_clint` (`msip`/`mtime`/`mtimecmp`), `exn_plic` (M/S contexts), and `exn_uart16550` (NS16550A with 16B RX FIFO)
 - **Software & Firmware**: Official **RustSBI (`rustsbi 0.4`)** board firmware (`sw/rustsbi-exaon`) verified booting and handing off to S-mode on the 64MB Verilator SoC harness, plus board DTS (`sw/dts/exaon.dts`), Linux 6.6 LTS RV32 Kconfig fragment (`sw/linux/`), and a dedicated submodule-ready rootfs workspace (`sw/rootfs/`)
-- **Verification & EDA**: Built-in C++17 RV32IMAC+Sv32 golden ISS DiffTest checking every retired instruction and trap across 12 compliance/benchmark programs, 21,152-vector mul/div unit tests, and modular Verilator, Yosys, OpenROAD, ZeBu, and cocotb flows (0 Verilator `-Wall` warnings; pure Verilog-2005 Yosys clean)
+- **Verification & EDA**: Built-in C++17 RV32IMAC+Sv32 golden ISS DiffTest checking every retired instruction and trap across 15 directed tests and benchmarks, 21,152-vector mul/div unit tests, and modular Verilator, Yosys, OpenROAD, ZeBu, and cocotb flows
 
 ## Directory Layout
 
 ```text
 rtl/
-├── core/        # 5-stage core, ifetch, rvc_dec, bpu, decoder, ALU, amo_alu, mul_pipe, div, CSR
+├── core/        # 6-stage core, ifetch, rvc_dec, bpu, decoder, ALU, amo_alu, mul_pipe, div, CSR
 ├── mmu/         # Sv32 MMU with 16-entry ITLB/DTLB and L1D-coherent hardware PTW (exn_mmu)
 ├── cache/       # 2-way I-cache (exn_icache) and 2-way write-back D-cache (exn_dcache)
 ├── bus/         # Concurrent AXI4 arbiter, router, CLINT, SiFive PLIC, and NS16550A UART
@@ -56,16 +56,19 @@ docs/
 └── assets/              # Vector SVG architecture and privilege/MMU flow diagrams
 ```
 
-## Quick Start (Linux)
+## Quick Start (macOS and Linux)
 
-Requires Verilator (`>= 5.0`), a C++17 compiler, and any standard Linux RISC-V GCC (`riscv64-unknown-elf-`, `riscv32-unknown-elf-`, `riscv64-linux-gnu-`, or `riscv-none-elf-` — auto-detected by `Makefile`, including automatic `Zicsr`/`Zifencei` flag probing across GCC 10–15).
+The simulation flow needs Verilator 5+, a C++17 compiler, Make, Python 3.8+ and a RISC-V cross toolchain. On Linux install `gcc-riscv64-unknown-elf` and matching binutils. On macOS use Homebrew LLVM and LLD with Xcode Command Line Tools. An existing Rust toolchain can supply the linker if `ld.lld` is absent from PATH.
 
 ```sh
-# Check local Linux toolchain & EDA versions
+# Prefer detected RISC-V GCC, fall back to LLVM. Override with TOOLCHAIN=llvm or gcc.
 make doctor
 
-# RTL & emulation lint + mul/div unit test + 12-program DiffTest + SoC UART/PLIC test
+# RTL & emulation lint + mul/div unit test + 15-program DiffTest + SoC UART/PLIC test
 make test
+
+# Export checked performance data for 512 B and 4 KiB D-cache
+make bench DCACHE_BITS="4 7" SEEDS=0
 
 # Build & run 64MB Verilator SoC simulator (4KB L1I/L1D, CLINT, PLIC, NS16550A)
 make sim-linux
@@ -90,6 +93,8 @@ make zebu
 # cocotb smoke test
 make cocotb
 ```
+
+See the [Verilator guide](flows/verilator/README.md) for setup, counter definitions, cache sweeps and CVA6 comparison conventions.
 
 ### Reproducible Linux Container (`Dockerfile`)
 
@@ -137,3 +142,13 @@ Tagged releases (`v*`) automatically publish ready-to-use artifacts via GitHub A
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
+
+## RV32 comparison with CVA6
+
+Run `make compare` for paired CoreMark and Embench-IoT simulations. This optional target downloads pinned dependencies into the build directory. See the [measurement guide and baseline](flows/compare/README.md) for setup, timing boundaries and limitations.
+
+## Dual issue
+
+The older slot supports the full ISA. The younger slot executes integer ALU instructions and conditional branches. See the [measured gains and width-one control](flows/compare/README.md#six-stage-dual-issue).
+
+Run `make pairing` to profile both retirement slots and replay adjacent instruction pairs against the archived scalar timeline. See the [model, constraints and measured baseline](flows/pairing/README.md). This target uses the optional comparison dependencies.
