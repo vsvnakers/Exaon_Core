@@ -1,9 +1,12 @@
 build/
+sw/rustsbi-exaon/target/
 *.vcd
 *.fst
 *.elf
 *.bin
 *.hex
+*.dtb
+*.cpio
 *.log
 *.o
 *.d

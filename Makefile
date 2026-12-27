@@ -6,7 +6,7 @@ SEEDS         ?= 0 1 7 42
 PLATFORM      ?= nangate45
 ORFS_DIR      ?=
 
-.PHONY: all lint test-muldiv test-core test wave synth \
+.PHONY: all lint test-muldiv test-core sim-linux test wave synth \
         openroad-preflight openroad zebu-lint zebu cocotb clean
 
 all: test
@@ -22,7 +22,11 @@ test-core:
 	$(MAKE) -C flows/verilator sim-core \
 		VERILATOR=$(VERILATOR) CROSS_COMPILE=$(CROSS_COMPILE) SEEDS="$(SEEDS)"
 
-test: lint test-muldiv test-core
+sim-linux:
+	$(MAKE) -C flows/verilator sim-linux \
+		VERILATOR=$(VERILATOR) CROSS_COMPILE=$(CROSS_COMPILE)
+
+test: lint test-muldiv test-core sim-linux
 
 wave:
 	$(MAKE) -C flows/verilator wave \
