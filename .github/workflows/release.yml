@@ -61,7 +61,7 @@ jobs:
           mkdir -p dist/sim-pkg/exaon-sim-linux-x86_64-${TAG}
           cp build/sw/exaon.dtb build/sw/rustsbi-exaon.bin dist/sim-pkg/exaon-sim-linux-x86_64-${TAG}/
           cp build/verilator/linux/Vexn_axi4_top dist/sim-pkg/exaon-sim-linux-x86_64-${TAG}/
-          cp build/verilator/programs/test_soc_uart_plic.bin dist/sim-pkg/exaon-sim-linux-x86_64-${TAG}/
+          cp build/verilator/programs/gcc/test_soc_uart_plic.bin dist/sim-pkg/exaon-sim-linux-x86_64-${TAG}/
 
           cat > dist/sim-pkg/exaon-sim-linux-x86_64-${TAG}/RUN.txt <<'EOF'
           Exaon Core Pre-built Linux x86_64 SoC Simulator Bundle

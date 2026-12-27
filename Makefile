@@ -7,18 +7,7 @@ SEEDS     ?= 0 1 7 42
 PLATFORM  ?= nangate45
 ORFS_DIR  ?=
 
-# Auto-detect installed RISC-V toolchain prefix across Linux distributions
-ifndef CROSS_COMPILE
-CROSS_COMPILE := $(shell \
-	for p in riscv64-unknown-elf- riscv32-unknown-elf- riscv64-linux-gnu- riscv32-linux-gnu- riscv-none-elf-; do \
-		if command -v $${p}gcc >/dev/null 2>&1; then echo $$p; break; fi; \
-	done)
-ifeq ($(CROSS_COMPILE),)
-CROSS_COMPILE := riscv64-unknown-elf-
-endif
-endif
-
-OBJCOPY := $(CROSS_COMPILE)objcopy
+include scripts/riscv.mk
 
 .PHONY: all doctor lint test-muldiv test-core sim-linux dtb firmware sim-rustsbi \
         test wave synth openroad-preflight openroad zebu-lint zebu cocotb clean
@@ -26,22 +15,22 @@ OBJCOPY := $(CROSS_COMPILE)objcopy
 all: test
 
 doctor:
-	@VERILATOR="$(VERILATOR)" YOSYS="$(YOSYS)" CROSS_COMPILE="$(CROSS_COMPILE)" bash scripts/check_env.sh
+	@VERILATOR="$(VERILATOR)" YOSYS="$(YOSYS)" OBJCOPY="$(OBJCOPY)" ISA_ARCH="$(ISA_ARCH)" bash scripts/check_env.sh $(RVCC)
 
 lint:
-	$(MAKE) -C flows/verilator lint VERILATOR=$(VERILATOR)
+	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/verilator" lint VERILATOR=$(VERILATOR)
 	$(MAKE) -C flows/zebu lint VERILATOR=$(VERILATOR)
 
 test-muldiv:
-	$(MAKE) -C flows/verilator sim-muldiv VERILATOR=$(VERILATOR)
+	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/verilator" sim-muldiv VERILATOR=$(VERILATOR)
 
 test-core:
-	$(MAKE) -C flows/verilator sim-core \
-		VERILATOR=$(VERILATOR) CROSS_COMPILE=$(CROSS_COMPILE) SEEDS="$(SEEDS)"
+	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/verilator" sim-core \
+		VERILATOR=$(VERILATOR) SEEDS="$(SEEDS)"
 
 sim-linux:
-	$(MAKE) -C flows/verilator sim-linux \
-		VERILATOR=$(VERILATOR) CROSS_COMPILE=$(CROSS_COMPILE)
+	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/verilator" sim-linux \
+		VERILATOR=$(VERILATOR)
 
 dtb: $(BUILD_DIR)/sw/exaon.dtb
 
@@ -64,11 +53,16 @@ sim-rustsbi: sim-linux dtb firmware
 		--expect "Platform: Exaon Core Sv32" \
 		--max-cycles 200000
 
+.PHONY: bench
+DCACHE_BITS ?= 4 5 6 7 8
+bench:
+	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/verilator" bench DCACHE_BITS="$(DCACHE_BITS)" SEEDS="$(SEEDS)"
+
 test: lint test-muldiv test-core sim-linux
 
 wave:
-	$(MAKE) -C flows/verilator wave \
-		VERILATOR=$(VERILATOR) CROSS_COMPILE=$(CROSS_COMPILE)
+	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/verilator" wave \
+		VERILATOR=$(VERILATOR)
 
 synth:
 	$(MAKE) -C flows/yosys synth YOSYS=$(YOSYS)

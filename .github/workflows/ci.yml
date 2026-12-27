@@ -34,6 +34,7 @@ jobs:
         run: |
           make doctor
           make test
+          make bench DCACHE_BITS="4 7" SEEDS=0
 
       - name: Run Yosys pure Verilog-2005 synthesis & OpenROAD preflight
         run: |

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [ "$#" -eq 0 ]; then exec make -C "$(dirname "$0")/.." doctor; fi
+
 PASS=0
 WARN=0
 FAIL=0
@@ -9,7 +11,7 @@ ok()   { printf "  [OK]   %-18s %s\n" "$1" "$2"; PASS=$((PASS + 1)); }
 warn() { printf "  [WARN] %-18s %s\n" "$1" "$2"; WARN=$((WARN + 1)); }
 fail() { printf "  [MISS] %-18s %s\n" "$1" "$2"; FAIL=$((FAIL + 1)); }
 
-echo "Exaon Core — Linux Environment Check"
+echo "Exaon Core — Simulation Environment Check"
 echo "===================================="
 
 if command -v "${VERILATOR:-verilator}" >/dev/null 2>&1; then
@@ -25,26 +27,19 @@ else
     fail "g++" "Install C++17 compiler (e.g. apt install build-essential)"
 fi
 
-RV_PREFIX="${CROSS_COMPILE:-}"
-if [ -z "$RV_PREFIX" ]; then
-    for cand in riscv64-unknown-elf- riscv32-unknown-elf- riscv64-linux-gnu- riscv32-linux-gnu- riscv-none-elf-; do
-        if command -v "${cand}gcc" >/dev/null 2>&1; then
-            RV_PREFIX="$cand"
-            break
-        fi
-    done
-fi
-
-if [ -n "$RV_PREFIX" ] && command -v "${RV_PREFIX}gcc" >/dev/null 2>&1; then
-    GCC_VER=$("${RV_PREFIX}gcc" --version | head -n1)
-    if echo "" | "${RV_PREFIX}gcc" -march=rv32imac_zicsr_zifencei -mabi=ilp32 -x c -c - -o /dev/null 2>/dev/null; then
-        ISA_DETECT="rv32imac_zicsr_zifencei"
-    else
-        ISA_DETECT="rv32imac"
-    fi
-    ok "riscv-gcc" "${RV_PREFIX}gcc ($ISA_DETECT) — $GCC_VER"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+if printf '.globl _start\n_start: fence.i\n' | "$@" -march="$ISA_ARCH" -mabi=ilp32 \
+        -nostdlib -static -no-pie -x assembler - -o "$tmp/test.elf" &&
+        "$OBJCOPY" -O binary "$tmp/test.elf" "$tmp/test.bin" && test -s "$tmp/test.bin"; then
+    ok "riscv" "$("$@" --version | head -n1) ($ISA_ARCH, $OBJCOPY)"
 else
-    fail "riscv-gcc" "Install RISC-V GCC (e.g. apt install gcc-riscv64-unknown-elf or gcc-riscv64-linux-gnu)"
+    fail "riscv" "Check RISC-V GCC/binutils or LLVM clang, ld.lld and llvm-objcopy"
+fi
+if command -v python3 >/dev/null; then
+    ok "python3" "$(python3 --version)"
+else
+    fail "python3" "Install Python 3 for program conversion and benchmarks"
 fi
 
 if command -v "${YOSYS:-yosys}" >/dev/null 2>&1; then
