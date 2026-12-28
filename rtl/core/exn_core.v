@@ -8,7 +8,8 @@ module exn_core #(
     parameter        MTIME_DIV           = 1,
     parameter        ENABLE_PLIC         = 0,
     parameter        ENABLE_UART         = 0,
-    parameter        DUAL_ISSUE          = 1
+    parameter        DUAL_ISSUE          = 1,
+    parameter        L2_INDEX_BITS       = 0
 )(
     input         clk,
     input         rst,
@@ -152,7 +153,11 @@ module exn_core #(
     wire [31:0] fetch_out_pc, fetch_out_inst, fetch_out_raw_inst, fetch_out_pred_target, fetch_out_fault_addr;
     wire [1:0]  fetch_out_fault;
     wire        fetch_pending;
-    wire [31:0] fetch_issue_pc;
+    wire [31:0] fetch_issue_pc, fetch2_pc, fetch2_target;
+    wire fetch2_pred;
+    reg spill0_valid, spill1_valid;
+    reg [129:0] spill0, spill1;
+    reg [34:0] spill_fault;
     wire [30:0] bpu_pred_pc_hw;
     wire        bpu_pred_taken;
     wire [31:0] bpu_pred_target;
@@ -325,6 +330,31 @@ module exn_core #(
     wire redirect           = ex_transfer && ex_mispredict;
     wire [31:0] redirect_pc = ex_actual_taken ? ex_actual_target : ctrl_fallthrough;
 
+    // Optional Zba/Zbb uses the same issue, forwarding and retirement
+    // controls as ordinary OP and OP-IMM instructions in either slot.
+    wire [31:0] ex2_a = late3 ? wb_result : ex2_a_q;
+    wire [31:0] ex2_b = late4 ? wb_result : ex2_b_q;
+    wire [31:0] lane2_basic;
+`ifdef EXN_ZBA_ZBB
+    wire zb_id, zb_id2, zb_ex, zb_ex2;
+    wire [31:0] zb_data, zb_data2;
+    /* verilator lint_off PINCONNECTEMPTY */
+    exn_bitmanip zb_check0(.opcode(id_inst[6:0]), .upper(id_inst[31:20]), .funct3(id_inst[14:12]),
+        .a(32'd0), .b(32'd0), .valid(zb_id), .result());
+    exn_bitmanip zb_check1(.opcode(id2_inst[6:0]), .upper(id2_inst[31:20]), .funct3(id2_inst[14:12]),
+        .a(32'd0), .b(32'd0), .valid(zb_id2), .result());
+    /* verilator lint_on PINCONNECTEMPTY */
+    exn_bitmanip zb_alu0(.opcode(ex_inst[6:0]), .upper(ex_inst[31:20]), .funct3(ex_inst[14:12]),
+        .a(ex_rs1), .b(ex_rs2), .valid(zb_ex), .result(zb_data));
+    exn_bitmanip zb_alu1(.opcode(ex2_inst[6:0]), .upper(ex2_inst[31:20]), .funct3(ex2_inst[14:12]),
+        .a(ex2_a), .b(ex2_b), .valid(zb_ex2), .result(zb_data2));
+    assign ex2_result = zb_ex2 ? zb_data2 : lane2_basic;
+`else
+    wire zb_id = 0, zb_id2 = 0, zb_ex = 0;
+    wire [31:0] zb_data = 0;
+    assign ex2_result = lane2_basic;
+`endif
+
     // Alignment & exception checks (IALIGN=16 with RV32C: 2-byte targets are legal)
     wire [1:0] ex_addr_low      = ex_op1[1:0] + ex_imm[1:0];
     wire       csr_write_intent = (ex_csrop == 2'b01) || (ex_inst[19:15] != 5'd0);
@@ -334,7 +364,7 @@ module exn_core #(
                                   (ex_sfence_vma && ((cur_priv == 2'b00) || ((cur_priv == 2'b01) && mstatus_tvm))) ||
                                   (ex_wfi && ((cur_priv == 2'b00) || ((cur_priv == 2'b01) && mstatus_tw)));
     wire       ex_illegal       = !ex_inst_pf && (
-                                    ex_rvc_illegal || !legal_encoding(ex_inst) || ex_priv_illegal ||
+                                    ex_rvc_illegal || !(legal_encoding(ex_inst) || zb_ex) || ex_priv_illegal ||
                                     (ex_csr && (!csr_valid ||
                                      ((ex_inst[31:30] == 2'b11) && csr_write_intent)))
                                   );
@@ -433,8 +463,8 @@ module exn_core #(
     wire conflict = dst1 != 0 && (dst1 == read_tag[2] || dst1 == read_tag[3] || dst1 == dst2);
     wire issue2 = (DUAL_ISSUE != 0) && id_advance && id2_valid && older_ok && younger_ok &&
                   !id_pred_taken && (!id2_pred || op2 == 7'h63) &&
-                  !id_rvc_illegal && id_fault == 0 && legal_encoding(id_inst) &&
-                  legal_encoding(id2_inst) && !conflict &&
+                  !id_rvc_illegal && id_fault == 0 && (legal_encoding(id_inst) || zb_id) &&
+                  (legal_encoding(id2_inst) || zb_id2) && !conflict &&
                   src[2] != SRC_WAIT && src[3] != SRC_WAIT;
     wire serial_enter   = id_advance && id_serial;
     wire redirect_any   = serial_enter || redirect || irq_take || any_exc_take;
@@ -456,7 +486,8 @@ module exn_core #(
 
     assign ex_op1    = ex_srca ? ex_rs1 : ex_pc;
     assign ex_op2    = ex_srcb ? ex_imm : ex_rs2;
-    assign ex_result = ex_div           ? div_result :
+    assign ex_result = zb_ex            ? zb_data :
+                       ex_div           ? div_result :
                        (ex_mux == 2'b10) ? ex_fallthrough :
                        (ex_mux == 2'b11) ? csr_rdata : ex_alu;
     assign debug_pc  = fetch_issue_pc;
@@ -484,8 +515,6 @@ module exn_core #(
                               );
 
     // The auxiliary lane has no memory or system side effects.
-    wire [31:0] ex2_a = late3 ? wb_result : ex2_a_q;
-    wire [31:0] ex2_b = late4 ? wb_result : ex2_b_q;
     wire [31:0] ex2_imm;
     wire [3:0] ctrl2;
     wire src_a2, src_b2;
@@ -499,7 +528,7 @@ module exn_core #(
     );
     /* verilator lint_on PINCONNECTEMPTY */
     exn_alu alu2(.src_a(src_a2 ? ex2_a : ex2_pc), .src_b(src_b2 ? ex2_imm : ex2_b),
-                 .alu_ctrl(ctrl2), .funct3(ex2_inst[14:12]), .is_m_ext(1'b0), .alu_out(ex2_result));
+                 .alu_ctrl(ctrl2), .funct3(ex2_inst[14:12]), .is_m_ext(1'b0), .alu_out(lane2_basic));
     exn_branch branch2(.rs1_val(ex2_a), .rs2_val(ex2_b),
                        .funct3(ex2_inst[14:12]), .taken(ex2_taken));
 
@@ -770,12 +799,12 @@ module exn_core #(
                 id_fault_addr <= fetch_out_fault_addr;
             end
             if (refill_two) begin
-                id2_pc <= {bpu2_pc, 1'b0};
+                id2_pc <= fetch2_pc;
                 id2_inst <= fetch2_inst;
                 id2_raw <= fetch2_raw;
                 id2_rvc <= fetch2_rvc;
-                id2_pred <= bpu2_taken;
-                id2_target <= bpu2_target;
+                id2_pred <= fetch2_pred;
+                id2_target <= fetch2_target;
             end else if (refill && !room_two) begin
                 id2_pc <= fetch_out_pc;
                 id2_inst <= fetch_out_inst;
@@ -784,6 +813,53 @@ module exn_core #(
                 id2_pred <= fetch_out_pred_taken;
                 id2_target <= fetch_out_pred_target;
             end
+        end
+    end
+
+    // Two fall-through slots absorb backpressure from ID. Fetch consumption
+    // depends on registered credits, never on this cycle's LSU hit or pairing.
+    // Fault metadata stays in slot zero, including a split instruction's tval.
+    wire live_fetch_out_valid, live_fetch_out_is_rvc, live_fetch_out_rvc_illegal;
+    wire live_fetch_out_pred_taken, live_fetch2_valid, live_fetch2_rvc;
+    wire [31:0] live_fetch_out_pc, live_fetch_out_inst, live_fetch_out_raw_inst;
+    wire [31:0] live_fetch_out_pred_target, live_fetch_out_fault_addr, fetch_head_pc;
+    wire [31:0] live_fetch2_inst, live_fetch2_raw;
+    wire [1:0] live_fetch_out_fault;
+    wire fetch_accept = !spill1_valid &&
+                        (!spill0_valid || (!live_fetch_out_rvc_illegal && live_fetch_out_fault == 0));
+    wire live0 = live_fetch_out_valid && fetch_accept;
+    wire live1 = live0 && !spill0_valid && live_fetch2_valid;
+    wire [129:0] first = {live_fetch_out_pc, live_fetch_out_inst, live_fetch_out_raw_inst,
+                          live_fetch_out_is_rvc, live_fetch_out_pred_taken, live_fetch_out_pred_target};
+    wire [129:0] second = {{bpu2_pc,1'b0}, live_fetch2_inst, live_fetch2_raw,
+                           live_fetch2_rvc, bpu2_taken, bpu2_target};
+    wire [129:0] head = spill0_valid ? spill0 : first;
+    wire [129:0] tail = spill1_valid ? spill1 : spill0_valid ? first : second;
+    wire [34:0] fault_info = spill0_valid ? spill_fault :
+                            {live_fetch_out_rvc_illegal, live_fetch_out_fault, live_fetch_out_fault_addr};
+    assign fetch_out_valid = spill0_valid || live0;
+    assign fetch2_valid = spill1_valid || (spill0_valid && live0) || live1;
+    assign fetch_issue_pc = spill0_valid ? fetch_out_pc : fetch_head_pc;
+    assign {fetch_out_pc, fetch_out_inst, fetch_out_raw_inst, fetch_out_is_rvc,
+            fetch_out_pred_taken, fetch_out_pred_target} = head;
+    assign {fetch_out_rvc_illegal, fetch_out_fault, fetch_out_fault_addr} = fault_info;
+    assign {fetch2_pc, fetch2_inst, fetch2_raw, fetch2_rvc, fetch2_pred, fetch2_target} = tail;
+
+    always @(posedge clk) begin
+        if (rst || redirect_any) begin
+            spill0_valid <= 0;
+            spill1_valid <= 0;
+        end else begin
+            spill0_valid <= refill ? (fetch2_valid && !refill_two) : fetch_out_valid;
+            spill1_valid <= !refill && fetch2_valid;
+            if (refill && fetch2_valid && !refill_two) begin
+                spill0 <= tail;
+                spill_fault <= 0;
+            end else if (!refill && live0 && !spill0_valid) begin
+                spill0 <= first;
+                spill_fault <= fault_info;
+            end
+            if (!refill && fetch2_valid) spill1 <= tail;
         end
     end
 
@@ -805,29 +881,29 @@ module exn_core #(
         .ic_resp_ready   (ifu_resp_ready),
         .ic_resp_rdata   (ifu_rdata),
         .ic_resp_err     (ifu_resp_err),
-        .out2_ready      (room_two),
-        .out2_valid      (fetch2_valid),
-        .out2_inst       (fetch2_inst),
-        .out2_raw_inst   (fetch2_raw),
-        .out2_is_rvc     (fetch2_rvc),
+        .out2_ready      (!spill0_valid),
+        .out2_valid      (live_fetch2_valid),
+        .out2_inst       (live_fetch2_inst),
+        .out2_raw_inst   (live_fetch2_raw),
+        .out2_is_rvc     (live_fetch2_rvc),
         .bpu2_pc_hw      (bpu2_pc),
         .bpu2_taken      (bpu2_taken),
         .bpu2_target     (bpu2_target),
         .ic_next_word    (ic_next_word),
         .ic_wide         (ic_wide),
-        .out_valid       (fetch_out_valid),
-        .out_ready       (if_out_ready),
-        .out_pc          (fetch_out_pc),
-        .out_inst        (fetch_out_inst),
-        .out_raw_inst    (fetch_out_raw_inst),
-        .out_is_rvc      (fetch_out_is_rvc),
-        .out_rvc_illegal (fetch_out_rvc_illegal),
-        .out_pred_taken  (fetch_out_pred_taken),
-        .out_pred_target (fetch_out_pred_target),
-        .out_fault       (fetch_out_fault),
-        .out_fault_addr  (fetch_out_fault_addr),
+        .out_valid       (live_fetch_out_valid),
+        .out_ready       (fetch_accept),
+        .out_pc          (live_fetch_out_pc),
+        .out_inst        (live_fetch_out_inst),
+        .out_raw_inst    (live_fetch_out_raw_inst),
+        .out_is_rvc      (live_fetch_out_is_rvc),
+        .out_rvc_illegal (live_fetch_out_rvc_illegal),
+        .out_pred_taken  (live_fetch_out_pred_taken),
+        .out_pred_target (live_fetch_out_pred_target),
+        .out_fault       (live_fetch_out_fault),
+        .out_fault_addr  (live_fetch_out_fault_addr),
         .ic_pending_out  (fetch_pending),
-        .issue_pc_out    (fetch_issue_pc)
+        .issue_pc_out    (fetch_head_pc)
     );
 
     exn_imm_gen u_imm_gen (
@@ -963,16 +1039,19 @@ module exn_core #(
     );
 
     exn_bpu #(
-        .INDEX_BITS (5)
+        .INDEX_BITS (6)
     ) u_bpu (
         .clk           (clk),
         .rst           (rst),
         .flush         (fence_flush || any_exc_take || irq_take || tlb_flush ||
                         (ex_transfer && (ex_mret || ex_sret))),
+        .pred_inst     (live_fetch_out_inst),
+        .pred2_inst    (live_fetch2_inst),
         .pred_pc_hw    (bpu_pred_pc_hw),
         .pred_taken    (bpu_pred_taken),
         .pred_target   (bpu_pred_target),
         .upd_valid     (ex_transfer && (ex_is_ctrl || ex_pred_taken)),
+        .call_in_ex    (ex_valid && ex_is_call),
         .pred2_pc_hw   (bpu2_pc),
         .pred2_taken   (bpu2_taken),
         .pred2_target  (bpu2_target),
@@ -980,6 +1059,8 @@ module exn_core #(
         .upd_is_rvc    (ex2_branch ? ex2_rvc : ex_is_rvc),
         .upd_is_ctrl   (ex_is_ctrl),
         .upd_is_cond   (ex_is_cond),
+        .upd_direct    (!ex2_branch && ex_inst[6:0] == 7'h6f),
+        .upd_backward  (ex2_branch ? ex2_inst[31] : ex_inst[31]),
         .upd_is_call   (ex_is_call),
         .upd_is_ret    (ex_is_ret),
         .upd_taken     (ex_actual_taken),
@@ -1110,7 +1191,7 @@ module exn_core #(
         .perf_miss         (perf_dcache_miss)
     );
 
-    exn_axi_arbiter u_arbiter (
+    exn_axi_arbiter #(.L2_INDEX_BITS(L2_INDEX_BITS)) u_arbiter (
         .clk               (clk),
         .rst               (rst),
         .ifu_req_valid     (mem_ifu_req_valid),

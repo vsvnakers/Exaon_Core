@@ -111,11 +111,14 @@ module exn_ifetch #(
     wire second_fault = head_is_16 ? (|q_err[1] || (!out2_is_rvc && |q_err[2])) :
                                      (|q_err[2] || (!out2_is_rvc && |q_err[3]));
     assign bpu2_pc_hw = issue_pc[31:1] + (out_is_rvc ? 31'd1 : 31'd2);
-    assign out2_valid = out_valid && !out_pred_taken && !out_rvc_illegal && !has_err0 &&
+    wire second_ready = head_ready && !out_pred_taken && !out_rvc_illegal && !has_err0 &&
                         !has_err1 && q_count >= both_len && !second_fault &&
                         !(out2_is_rvc && illegal2);
-    wire out_fire = out_valid && out_ready;
-    wire two = out_fire && out2_ready && out2_valid;
+    assign out2_valid = second_ready && !ext_redirect;
+    // Keep address selection independent of late redirects. Only the request
+    // enable is killed; the redirect always wins the state update below.
+    wire out_fire = head_ready && out_ready;
+    wire two = out_fire && out2_ready && second_ready;
     wire bpu_redirect = (out_fire && out_pred_taken) || (two && bpu2_taken);
     wire any_redirect = ext_redirect || bpu_redirect;
     wire [31:0] redir_pc = ext_redirect ? ext_redirect_pc :
@@ -125,7 +128,9 @@ module exn_ifetch #(
     wire [3:0] rem_cnt = q_count - pop_cnt;
     wire wide = ic_wide && ic_resp_err == 0;
     wire [3:0] resp_len = (wide ? 4'd4 : 4'd2) - {3'd0, ic_req_skip_q};
-    assign ic_resp_ready = ic_drop || any_redirect || (rem_cnt + resp_len <= 4'd8);
+    // Each accepted request reserves four halfwords. A redirect either
+    // clears the queue or discards the one outstanding response.
+    assign ic_resp_ready = 1'b1;
     wire ic_resp_fire = ic_resp_valid && ic_resp_ready;
     wire ic_resp_keep = ic_resp_fire && !ic_drop && !any_redirect;
     wire [3:0] push_cnt = ic_resp_keep ? resp_len : 4'd0;
@@ -133,10 +138,14 @@ module exn_ifetch #(
 
     wire ic_slot_free = !ic_pending || (ic_resp_fire && !ic_drop);
     wire bpu_fast_req = bpu_redirect && !ext_redirect;
-    wire [31:2] next_word = ic_pc + {29'd0, ic_resp_keep && wide};
+    wire [31:2] fast_target = out_pred_taken ? out_pred_target[31:2] : bpu2_target[31:2];
+    // Compute the sequential candidates in parallel with ready/redirect.
+    wire [31:2] plus_one = ic_pc + 30'd1;
+    wire [31:2] plus_two = ic_pc + 30'd2;
+    wire [31:2] next_word = (ic_resp_fire && !ic_drop && wide) ? plus_one : ic_pc;
     assign ic_req_valid = ic_slot_free && !ic_drop && !hold_fetch && !ext_redirect &&
                           (bpu_fast_req || next_q_count <= 4'd4);
-    assign ic_req_addr = bpu_fast_req ? {redir_pc[31:2], 2'b00} : {next_word, 2'b00};
+    assign ic_req_addr = bpu_redirect ? {fast_target[31:2], 2'b00} : {next_word, 2'b00};
     wire ic_accept = ic_req_valid && ic_req_ready;
 
     wire [63:0] incoming = {ic_next_word, ic_resp_rdata};
@@ -145,7 +154,7 @@ module exn_ifetch #(
     wire [31:0] int_pop = {28'b0, pop_cnt};
     wire [31:0] int_rem = {28'b0, rem_cnt};
     wire [31:0] int_skip = {31'b0, ic_req_skip_q};
-    integer k;
+    integer k, j;
     always @(*) begin
         for (k = 0; k < 8; k = k+1) begin
             n_half[k] = 0;
@@ -169,9 +178,9 @@ module exn_ifetch #(
             ic_pending      <= 1'b0;
             ic_drop         <= 1'b0;
             ic_req_skip_q   <= 1'b0;
-            for (k = 0; k < 8; k = k + 1) begin
-                q_half[k] <= 16'b0;
-                q_err[k]  <= 2'b00;
+            for (j = 0; j < 8; j = j + 1) begin
+                q_half[j] <= 16'b0;
+                q_err[j]  <= 2'b00;
             end
         end else begin
             // I-Cache request/response tracking
@@ -188,7 +197,7 @@ module exn_ifetch #(
                 if (bpu_fast_req && ic_accept) begin
                     ic_req_skip_q   <= redir_pc[1];
                     first_half_skip <= 1'b0;
-                    ic_pc           <= redir_pc[31:2] + 30'd1;
+                    ic_pc           <= fast_target[31:2] + 30'd1;
                 end else begin
                     ic_pc           <= redir_pc[31:2];
                     first_half_skip <= redir_pc[1];
@@ -199,14 +208,14 @@ module exn_ifetch #(
                 if (ic_accept) begin
                     ic_req_skip_q   <= first_half_skip;
                     first_half_skip <= 1'b0;
-                    ic_pc           <= next_word + 30'd1;
+                    ic_pc           <= (ic_resp_fire && !ic_drop && wide) ? plus_two : plus_one;
                 end else begin
                     ic_pc           <= next_word;
                 end
                 q_count <= next_q_count;
-                for (k = 0; k < 8; k = k + 1) begin
-                    q_half[k] <= n_half[k];
-                    q_err[k]  <= n_err[k];
+                for (j = 0; j < 8; j = j + 1) begin
+                    q_half[j] <= n_half[j];
+                    q_err[j]  <= n_err[j];
                 end
                 if (out_fire) begin
                     issue_pc <= issue_pc + {27'd0, pop_cnt, 1'b0};

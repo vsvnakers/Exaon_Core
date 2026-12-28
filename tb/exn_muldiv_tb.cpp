@@ -33,7 +33,7 @@ static uint32_t expected_div(uint32_t a, uint32_t b, unsigned op) {
 }
 
 static bool check_op(Vexn_muldiv &dut, uint32_t a, uint32_t b, unsigned funct3) {
-  const unsigned latency = (funct3 & 4) ? 32 : 2;
+  const unsigned latency = (funct3 & 4) ? 16 : 2;
   dut.operand_a = a;
   dut.operand_b = b;
   dut.funct3 = funct3;
@@ -118,6 +118,31 @@ int main() {
     }
   }
 
+  // Short divisors exercise high quotient digits that uniform pairs rarely hit.
+  for (unsigned i = 0; i < 2048; ++i) {
+    const uint32_t dividend = rng();
+    const uint32_t divisor = rng() & 0xfffu;
+    for (unsigned f3 = 4; f3 < 8; ++f3) {
+      if (!check_op(dut, dividend, divisor, f3)) return 1;
+      ++div_checks;
+    }
+  }
+
+  // Kill DIV and REM on each iteration, including the completion edge.
+  for (unsigned i = 0; i < 16; ++i) {
+    dut.operand_a = 0xfedcba98u;
+    dut.operand_b = 13;
+    dut.funct3 = 4 + i % 4;
+    dut.start = 1;
+    tick(dut);
+    dut.start = 0;
+    for (unsigned j = 0; j < i; ++j) tick(dut);
+    dut.flush = 1;
+    tick(dut);
+    dut.flush = 0;
+    if (dut.done || !check_op(dut, 0x80000000u, 7, 5)) return 1;
+  }
+
   // Synchronous reset mid-operation must clear busy state cleanly.
   dut.operand_a = 123;
   dut.operand_b = 456;
@@ -139,7 +164,7 @@ int main() {
   if (!check_op(dut, 7, 9, 0) || !check_op(dut, 100, 7, 4))
     return 1;
 
-  std::printf("PASS exn_muldiv: %u mul (3-cycle pipe) + %u div (32-cycle) vectors & reset recovery\n",
+  std::printf("PASS exn_muldiv: %u mul (3-cycle pipe) + %u div (16-cycle) vectors, flush & reset recovery\n",
               mul_checks, div_checks);
   return 0;
 }

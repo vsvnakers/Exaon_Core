@@ -6,6 +6,8 @@ module exn_bpu #(
     input         flush,
 
     // IF-stage combinational prediction (halfword-aligned PC[31:1])
+    input  [31:0] pred_inst,
+    input  [31:0] pred2_inst,
     input  [30:0] pred_pc_hw,
     output        pred_taken,
     output [31:0] pred_target,
@@ -16,10 +18,13 @@ module exn_bpu #(
 
     // EX-stage resolution and training (halfword-aligned PC[31:1] / target[31:1])
     input         upd_valid,
+    input         call_in_ex,
     input  [30:0] upd_pc_hw,
     input         upd_is_rvc,
     input         upd_is_ctrl,
     input         upd_is_cond,
+    input         upd_direct,   // JAL has an exact decoded target
+    input         upd_backward, // sign bit of the resolved branch displacement
     input         upd_is_call,
     input         upd_is_ret,
     input         upd_taken,
@@ -43,30 +48,52 @@ module exn_bpu #(
     reg [1:0]  ras_tos;
     reg [2:0]  ras_cnt;
 
-    wire [INDEX_BITS-1:0] pred_idx = pred_pc_hw[INDEX_BITS-1:0];
+    wire [INDEX_BITS-1:0] pred_idx = pred_pc_hw[INDEX_BITS-1:0] ^ pred_pc_hw[2*INDEX_BITS-1:INDEX_BITS];
     wire [TAG_BITS-1:0]   pred_tag = pred_pc_hw[30:INDEX_BITS];
-    wire [INDEX_BITS-1:0] upd_idx  = upd_pc_hw[INDEX_BITS-1:0];
+    wire [INDEX_BITS-1:0] upd_idx  = upd_pc_hw[INDEX_BITS-1:0] ^ upd_pc_hw[2*INDEX_BITS-1:INDEX_BITS];
     wire [TAG_BITS-1:0]   upd_tag  = upd_pc_hw[30:INDEX_BITS];
 
     wire        btb_hit       = btb_valid[pred_idx] && (btb_tag[pred_idx] == pred_tag);
     wire [1:0]  hit_kind      = btb_kind[pred_idx];
-    wire        bht_taken     = bht[pred_idx][1];
-    wire        pred_is_ret   = btb_hit && (hit_kind == KIND_RET);
-    wire        ras_has_entry = (ras_cnt != 3'd0) || (upd_valid && upd_is_ctrl && upd_is_call);
+    wire        ras_has_entry = (ras_cnt != 3'd0) || call_in_ex;
     wire [30:0] upd_ret_hw    = upd_pc_hw + (upd_is_rvc ? 31'd1 : 31'd2);
-    wire [30:0] ras_top_hw    = (upd_valid && upd_is_ctrl && upd_is_call) ?
-                                upd_ret_hw : ras[ras_tos];
+    // Forward a call before its transfer handshake to predict leaf returns.
+    // Only an accepted transfer mutates the stack, even during a stall.
+    wire [30:0] ras_top_hw    = call_in_ex ? upd_ret_hw : ras[ras_tos];
 
-    assign pred_taken  = btb_hit && ((hit_kind != KIND_COND) || bht_taken);
-    assign pred_target = (pred_is_ret && ras_has_entry) ?
-                         {ras_top_hw, 1'b0} : {btb_target[pred_idx], 1'b0};
-
-    // A second combinational lookup uses the same predictor and RAS.
-    wire [INDEX_BITS-1:0] idx2 = pred2_pc_hw[INDEX_BITS-1:0];
+    // Decode direct jumps even on a cold BTB. For conditional misses use
+    // backward-taken / forward-not-taken until a target has been learned.
+    function [32:0] predict;
+        input [31:0] inst;
+        input [30:0] pc;
+        input hit, taken;
+        input [1:0] kind;
+        input [30:0] target;
+        input has_ras;
+        input [30:0] top;
+        reg [30:0] delta;
+        reg ret;
+        begin
+            delta = inst[6:0] == 7'h6f ?
+                    {{11{inst[31]}},inst[31],inst[19:12],inst[20],inst[30:21]} :
+                    {{19{inst[31]}},inst[31],inst[7],inst[30:25],inst[11:8]};
+            ret = inst[6:0] == 7'h67 && inst[11:7] == 0 &&
+                  (inst[19:15] == 1 || inst[19:15] == 5) && inst[31:20] == 0;
+            if (ret && has_ras)
+                predict = {1'b1, top, 1'b0};
+            else if (hit)
+                predict = {kind != KIND_COND || taken, target, 1'b0};
+            else
+                predict = {inst[6:0] == 7'h6f || (inst[6:0] == 7'h63 && inst[31]),
+                           pc + delta, 1'b0};
+        end
+    endfunction
+    wire [INDEX_BITS-1:0] idx2 = pred2_pc_hw[INDEX_BITS-1:0] ^ pred2_pc_hw[2*INDEX_BITS-1:INDEX_BITS];
     wire hit2 = btb_valid[idx2] && btb_tag[idx2] == pred2_pc_hw[30:INDEX_BITS];
-    assign pred2_taken = hit2 && (btb_kind[idx2] != KIND_COND || bht[idx2][1]);
-    assign pred2_target = (hit2 && btb_kind[idx2] == KIND_RET && ras_has_entry) ?
-                          {ras_top_hw, 1'b0} : {btb_target[idx2], 1'b0};
+    assign {pred_taken,pred_target} = predict(pred_inst, pred_pc_hw, btb_hit,
+        bht[pred_idx][1], hit_kind, btb_target[pred_idx], ras_has_entry, ras_top_hw);
+    assign {pred2_taken,pred2_target} = predict(pred2_inst, pred2_pc_hw, hit2,
+        bht[idx2][1], btb_kind[idx2], btb_target[idx2], ras_has_entry, ras_top_hw);
 
     wire [1:0] ras_next_tos = ras_tos + 2'd1;
     wire [1:0] ras_prev_tos = ras_tos - 2'd1;
@@ -96,14 +123,19 @@ module exn_bpu #(
                     btb_valid[upd_idx] <= 1'b0;
             end else begin
                 if (upd_is_cond) begin
-                    bht[upd_idx] <= upd_taken ? bht_inc : bht_dec;
-                    if (upd_taken) begin
+                    // Only spend a BTB entry when static direction was wrong.
+                    // A resident conditional keeps training even on not-taken.
+                    if (btb_valid[upd_idx] && btb_tag[upd_idx] == upd_tag &&
+                        btb_kind[upd_idx] == KIND_COND)
+                        bht[upd_idx] <= upd_taken ? bht_inc : bht_dec;
+                    else if (upd_taken != upd_backward) begin
+                        bht[upd_idx] <= upd_taken ? 2'b10 : 2'b01;
                         btb_valid[upd_idx]  <= 1'b1;
                         btb_tag[upd_idx]    <= upd_tag;
                         btb_target[upd_idx] <= upd_target_hw;
                         btb_kind[upd_idx]   <= KIND_COND;
                     end
-                end else begin
+                end else if (!upd_direct) begin
                     btb_valid[upd_idx]  <= 1'b1;
                     btb_tag[upd_idx]    <= upd_tag;
                     btb_target[upd_idx] <= upd_target_hw;

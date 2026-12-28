@@ -3,6 +3,7 @@ VERILATOR ?= verilator
 BUILD_DIR ?= $(ROOT)/build/verilator
 TRACE     ?= 0
 DCACHE_INDEX_BITS ?= 4
+L2_INDEX_BITS ?= 0
 SEEDS     ?= 0 1 7 42
 
 include $(ROOT)/scripts/riscv.mk
@@ -10,13 +11,21 @@ RTL     := $(addprefix $(ROOT)/,$(shell cat $(ROOT)/rtl/filelist.f))
 
 ASFLAGS := -march=$(ISA_ARCH) -mabi=ilp32 -fno-pie -no-pie -static -nostdlib -nostartfiles \
            -Wl,--build-id=none -Wl,-T,$(ROOT)/tb/programs/link.ld
-CFLAGS  := -march=$(ISA_ARCH) -mabi=ilp32 -O2 -ffreestanding -fno-builtin \
+# Keep directed assembly at the base ISA. The extension test selects its own
+# opcodes. Let the compiler select Zba/Zbb instructions in the C workloads.
+C_ARCH := $(if $(filter 1,$(ZB)),rv32imac_zicsr_zifencei_zba_zbb,$(ISA_ARCH))
+CFLAGS  := -march=$(C_ARCH) -mabi=ilp32 -O2 -ffreestanding -fno-builtin \
            -fno-pie -no-pie -static -nostdlib -nostartfiles \
            -Wl,--build-id=none -Wl,-T,$(ROOT)/tb/programs/link.ld
 
 PROGRAM_DIR := $(BUILD_DIR)/programs/$(TOOLCHAIN)
 ASM_PROGS := test_dual test_scoreboard test_fence smoke_rv32im exceptions test_isa_rv32im test_rv32ac test_priv_msu test_sv32_mmu bench_branch bench_mem bench_muldiv
 C_PROGS   := bench_c_kernel test_cache_torture bench_real_suite
+ifeq ($(ZB),1)
+ASM_PROGS += test_zb
+PROGRAM_DIR := $(PROGRAM_DIR)_zb_c
+ASFLAGS += -DEXN_ZBA_ZBB
+endif
 PROGS     := $(ASM_PROGS) $(C_PROGS)
 HEXES     := $(addprefix $(PROGRAM_DIR)/,$(addsuffix .hex,$(PROGS)))
 
@@ -30,9 +39,19 @@ CORE_DIR    := $(BUILD_DIR)/core_d$(DCACHE_INDEX_BITS)
 VFLAGS_CORE := $(VFLAGS_COMMON)
 endif
 
+ifneq ($(L2_INDEX_BITS),0)
+CORE_DIR := $(CORE_DIR)_l2_$(L2_INDEX_BITS)
+VFLAGS_CORE += -GL2_INDEX_BITS=$(L2_INDEX_BITS)
+endif
+
+ifeq ($(ZB),1)
+CORE_DIR := $(CORE_DIR)_zb
+VFLAGS_CORE += -DEXN_ZBA_ZBB -CFLAGS -DEXN_ZBA_ZBB
+endif
+
 .PHONY: all lint sim-muldiv sim-core sim-linux wave clean
 
-all: lint sim-muldiv sim-core
+all: lint sim-muldiv sim-bpu sim-core
 
 lint:
 	cd $(ROOT) && $(VERILATOR) --lint-only -Wall --top-module exn_axi4_top -f rtl/filelist.f
@@ -108,7 +127,7 @@ clean:
 
 .PHONY: bench
 DCACHE_BITS ?= 4 5 6 7 8
-REPORT_DIR := $(BUILD_DIR)/bench/$(TOOLCHAIN)
+REPORT_DIR := $(BUILD_DIR)/bench/$(notdir $(PROGRAM_DIR))
 bench:
 	@mkdir -p $(REPORT_DIR)
 	@set -e; for bits in $(DCACHE_BITS); do \
@@ -118,5 +137,23 @@ bench:
 			{ tail -30 "$$log"; exit 1; }; \
 	done
 	@python3 $(ROOT)/scripts/bench.py "$(REPORT_DIR)" "$(PROGRAM_DIR)" \
-		"$(DCACHE_BITS)" "$(PROGS)" "$(SEEDS)" "$(ISA_ARCH)" \
+		"$(DCACHE_BITS)" "$(PROGS)" "$(SEEDS)" "$(C_ARCH)" \
 		"$$($(RVCC) --version | head -1)" "$$($(VERILATOR) --version)"
+
+.PHONY: sim-bpu
+$(BUILD_DIR)/bpu/Vexn_bpu: $(ROOT)/rtl/core/exn_bpu.v $(ROOT)/tb/exn_bpu_tb.cpp
+	@mkdir -p $(BUILD_DIR)/bpu
+	$(VERILATOR) $(VFLAGS_COMMON) --top-module exn_bpu -GINDEX_BITS=6 \
+		--Mdir $(BUILD_DIR)/bpu $^
+
+sim-bpu: $(BUILD_DIR)/bpu/Vexn_bpu
+	$<
+
+.PHONY: sim-bitmanip
+$(BUILD_DIR)/bitmanip/Vexn_bitmanip: $(ROOT)/rtl/core/exn_bitmanip.v $(ROOT)/tb/exn_bitmanip_tb.cpp
+	@mkdir -p $(BUILD_DIR)/bitmanip
+	$(VERILATOR) $(VFLAGS_COMMON) --top-module exn_bitmanip \
+		--Mdir $(BUILD_DIR)/bitmanip $^
+
+sim-bitmanip: $(BUILD_DIR)/bitmanip/Vexn_bitmanip
+	$<

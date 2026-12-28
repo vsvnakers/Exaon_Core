@@ -8,7 +8,8 @@ module exn_axi4_top #(
     parameter        MTIME_DIV           = 1,
     parameter        ENABLE_PLIC         = 0,
     parameter        ENABLE_UART         = 0,
-    parameter        DUAL_ISSUE          = 1
+    parameter        DUAL_ISSUE          = 1,
+    parameter        L2_INDEX_BITS       = 0
 )(
     input         clk,
     input         rst_n,
@@ -107,6 +108,7 @@ module exn_axi4_top #(
         .ICACHE_INDEX_BITS   (ICACHE_INDEX_BITS),
         .DUAL_ISSUE          (DUAL_ISSUE),
         .ICACHE_BURST_ENABLE (ICACHE_BURST_ENABLE),
+        .L2_INDEX_BITS       (L2_INDEX_BITS),
         .DCACHE_INDEX_BITS   (DCACHE_INDEX_BITS),
         .ENABLE_CLINT        (ENABLE_CLINT),
         .CLINT_BASE_HI       (CLINT_BASE_HI),

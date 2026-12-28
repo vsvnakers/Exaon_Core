@@ -25,6 +25,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             verilator \
             yosys \
+            iverilog \
+            clang llvm lld \
             gcc-riscv64-unknown-elf \
             device-tree-compiler \
             python3 \
@@ -35,6 +37,17 @@ jobs:
           make doctor
           make test
           make bench DCACHE_BITS="4 7" SEEDS=0
+          make test-zb TOOLCHAIN=gcc SEEDS=0
+
+      - name: Check Clang, LLD and LLVM objcopy with the same RTL
+        run: |
+          make doctor test-core test-zb TOOLCHAIN=llvm SEEDS=0
+
+      - name: Elaborate Verilog-2005 with Icarus
+        run: |
+          iverilog -g2005 -s exn_axi4_top -tnull -f rtl/filelist.f
+          iverilog -g2005 -DEXN_ZBA_ZBB -s exn_axi4_top -tnull -f rtl/filelist.f
+          make test-cache test-l2
 
       - name: Run Yosys pure Verilog-2005 synthesis & OpenROAD preflight
         run: |

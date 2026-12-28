@@ -1,4 +1,5 @@
 rtl/core/exn_alu.v
+rtl/core/exn_bitmanip.v
 rtl/core/exn_amo_alu.v
 rtl/core/exn_bpu.v
 rtl/core/exn_branch.v
@@ -11,6 +12,7 @@ rtl/core/exn_mul_pipe.v
 rtl/core/exn_div.v
 rtl/core/exn_muldiv.v
 rtl/core/exn_regfile.v
+rtl/cache/exn_sram_bank.v
 rtl/cache/exn_icache.v
 rtl/cache/exn_dcache.v
 rtl/mmu/exn_mmu.v

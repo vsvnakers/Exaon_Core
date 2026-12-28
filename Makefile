@@ -21,6 +21,10 @@ lint:
 	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/verilator" lint VERILATOR=$(VERILATOR)
 	$(MAKE) -C flows/zebu lint VERILATOR=$(VERILATOR)
 
+.PHONY: test-bpu
+test-bpu:
+	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/verilator" sim-bpu VERILATOR=$(VERILATOR)
+
 test-muldiv:
 	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/verilator" sim-muldiv VERILATOR=$(VERILATOR)
 
@@ -53,12 +57,18 @@ sim-rustsbi: sim-linux dtb firmware
 		--expect "Platform: Exaon Core Sv32" \
 		--max-cycles 200000
 
+.PHONY: test-zb
+test-zb:
+	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/verilator" sim-bitmanip VERILATOR=$(VERILATOR)
+	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/verilator" sim-core VERILATOR=$(VERILATOR) ASM_PROGS=test_zb C_PROGS= SEEDS="$(SEEDS)"
+	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/verilator" sim-core VERILATOR=$(VERILATOR) ZB=1 SEEDS="$(SEEDS)"
+
 .PHONY: bench
 DCACHE_BITS ?= 4 5 6 7 8
 bench:
 	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/verilator" bench DCACHE_BITS="$(DCACHE_BITS)" SEEDS="$(SEEDS)"
 
-test: lint test-muldiv test-core sim-linux
+test: lint test-bpu test-muldiv test-core sim-linux
 
 wave:
 	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/verilator" wave \
@@ -102,3 +112,20 @@ compare: compare-rtl compare-programs
 pairing: compare-programs
 	bash flows/pairing/rtl.sh
 	python3 flows/pairing/run.py
+
+.PHONY: test-cache
+test-cache:
+	@mkdir -p "$(BUILD_DIR)"
+	iverilog -g2012 -s exn_cache_tb -o "$(BUILD_DIR)/cache_tb" \
+		rtl/cache/exn_sram_bank.v rtl/cache/exn_icache.v rtl/cache/exn_dcache.v tb/exn_cache_tb.sv
+	vvp "$(BUILD_DIR)/cache_tb"
+
+.PHONY: test-l2
+test-l2:
+	@mkdir -p "$(BUILD_DIR)"
+	iverilog -g2012 -s exn_l2_tb -o "$(BUILD_DIR)/l2_tb" rtl/cache/exn_sram_bank.v rtl/bus/exn_axi_arbiter.v tb/exn_l2_tb.sv
+	vvp "$(BUILD_DIR)/l2_tb"
+
+.PHONY: check-banks
+check-banks:
+	YOSYS="$(YOSYS)" python3 flows/yosys/check_banks.py

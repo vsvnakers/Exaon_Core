@@ -150,12 +150,21 @@ module exn_dcache #(
                                                   (valid0[flush_set] && dirty0[flush_set]);
     wire                flush_last  = (flush_ptr == {1'b1, {SET_BITS{1'b1}}});
 
+    // Retire a cacheable miss on the last refill beat. Preserve earlier
+    // errors and bypass the final word only when it is the requested word.
+    // Uncached transfers retain the registered S_RESP path.
+    wire refill_done = state == S_REFILL_DAT && mem_rd_resp_valid && mem_rd_resp_last;
+    wire [31:0] refill_result = beat == p_word ? mem_rd_rdata : miss_rdata;
+    wire [1:0] refill_status = mem_rd_resp != 0 ? mem_rd_resp : miss_resp;
+
     // CPU handshake
     assign cpu_req_ready  = (state == S_IDLE) && !flush_req;
     assign cpu_resp_valid = ((state == S_IDLE) && !flush_req && cpu_req_valid && hit) ||
-                            (state == S_RESP);
-    assign cpu_rdata      = (state == S_RESP) ? miss_rdata : hit_rdata;
-    assign cpu_resp       = (state == S_RESP) ? miss_resp  : 2'b00;
+                            (state == S_RESP) || refill_done;
+    assign cpu_rdata      = refill_done ? refill_result :
+                            (state == S_RESP) ? miss_rdata : hit_rdata;
+    assign cpu_resp       = refill_done ? refill_status :
+                            (state == S_RESP) ? miss_resp : 2'b00;
 
     // Memory read handshake
     assign mem_rd_req_valid = (state == S_REFILL_REQ) || (state == S_UC_RD_REQ);
@@ -323,8 +332,12 @@ module exn_dcache #(
                                     dirty0[p_set] <= p_write;
                                     tag0[p_set]   <= p_tag;
                                 end
+                            end else begin
+                                // The failed burst already overwrote part of the victim.
+                                if (p_way) valid1[p_set] <= 1'b0;
+                                else valid0[p_set] <= 1'b0;
                             end
-                            state <= S_RESP;
+                            state <= S_IDLE;
                         end else begin
                             beat <= beat + 2'd1;
                         end

@@ -3,6 +3,7 @@ module exn_core_tb #(
     parameter [31:0] MEM_BASE            = 32'h8000_0000,
     parameter        ICACHE_INDEX_BITS   = 4,
     parameter        DCACHE_INDEX_BITS   = 4,
+    parameter        L2_INDEX_BITS       = 0,
     parameter        ICACHE_BURST_ENABLE = 1
 )(
     input  logic clk,
@@ -104,6 +105,7 @@ module exn_core_tb #(
         .RESET_PC            (MEM_BASE),
         .ICACHE_INDEX_BITS   (ICACHE_INDEX_BITS),
         .ICACHE_BURST_ENABLE (ICACHE_BURST_ENABLE),
+        .L2_INDEX_BITS       (L2_INDEX_BITS),
         .DCACHE_INDEX_BITS   (DCACHE_INDEX_BITS),
         .ENABLE_CLINT        (1),
         .CLINT_BASE_HI       (16'h0200)
@@ -177,6 +179,37 @@ module exn_core_tb #(
     // Observe backing RAM directly so cached loads cannot mask a bad writeback.
     assign fence_ram_a_o = mem['h3ff0 >> 2];
     assign fence_ram_b_o = mem['h4ff0 >> 2];
+
+    // Follow the predicted stream independently of ID backpressure. Both
+    // fall-through slots may span a predicted branch or a split RVC word.
+    reg [31:0] expected_fetch;
+    // A fault on the first halfword consumes only that halfword. A fault
+    // on the second has tval=PC+2 and consumes the full split instruction.
+    wire first_fault = dut.u_core.fetch_out_fault != 0 &&
+                       dut.u_core.fetch_out_fault_addr == dut.u_core.fetch_out_pc;
+    wire [31:0] after_first = dut.u_core.fetch_out_pred_taken ?
+        dut.u_core.fetch_out_pred_target :
+        dut.u_core.fetch_out_pc + ((first_fault || dut.u_core.fetch_out_is_rvc) ? 2 : 4);
+    always @(posedge clk) begin
+        if (!rst_n)
+            expected_fetch <= MEM_BASE;
+        else if (dut.u_core.redirect_any)
+            expected_fetch <= dut.u_core.ext_redirect_pc;
+        else if (dut.u_core.refill) begin
+            if (dut.u_core.fetch_out_pc != expected_fetch)
+                $fatal(1, "IF/ID expected %h got %h", expected_fetch, dut.u_core.fetch_out_pc);
+            if (dut.u_core.refill_two && dut.u_core.fetch2_pc != after_first)
+                $fatal(1, "IF/ID second slot expected %h got %h", after_first, dut.u_core.fetch2_pc);
+            expected_fetch <= !dut.u_core.refill_two ? after_first :
+                dut.u_core.fetch2_pred ? dut.u_core.fetch2_target :
+                dut.u_core.fetch2_pc + (dut.u_core.fetch2_rvc ? 2 : 4);
+        end
+        if (rst_n && dut.u_core.spill1_valid && !dut.u_core.spill0_valid)
+            $fatal(1, "IF/ID buffer gap");
+        if (rst_n && dut.u_core.fetch_pending && !dut.u_core.u_ifetch.ic_drop &&
+            dut.u_core.u_ifetch.q_count > 4)
+            $fatal(1, "Outstanding fetch without four reserved halfwords");
+    end
 
     // A product and its original instruction must reach WB together.
     wire wb_is_mul = dut.u_core.wb_valid &&

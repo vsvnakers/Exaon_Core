@@ -11,7 +11,7 @@ module exn_muldiv (
 );
     // RV32M execution wrapper:
     // - funct3[2] == 0: 3-stage pipelined multiplier (exn_mul_pipe, 3 cycles)
-    // - funct3[2] == 1: iterative restoring divider  (exn_div, 32 cycles)
+    // - funct3[2] == 1: iterative restoring divider  (exn_div, 16 cycles)
     reg busy;
     reg active_div;
 

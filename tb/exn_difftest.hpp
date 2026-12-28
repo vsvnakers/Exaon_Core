@@ -369,6 +369,25 @@ public:
       uint32_t imm = sext((inst >> 20) & 0xfffu, 12);
       uint32_t shamt = (inst >> 20) & 0x1fu;
       uint32_t val = 0u;
+#ifdef EXN_ZBA_ZBB
+      if (funct3 == 1 && funct7 == 0x30) {
+        switch (shamt) {
+        case 0: val = v1 ? __builtin_clz(v1) : 32; break;
+        case 1: val = v1 ? __builtin_ctz(v1) : 32; break;
+        case 2: val = __builtin_popcount(v1); break;
+        case 4: val = sext(v1 & 255u, 8); break;
+        case 5: val = sext(v1 & 65535u, 16); break;
+        default: return trap(2u, raw_inst);
+        }
+      } else if (funct3 == 5 && imm == 0x287) {
+        for (unsigned b = 0; b < 32; b += 8)
+          if ((v1 >> b) & 255u) val |= 255u << b;
+      } else if (funct3 == 5 && imm == 0x698) {
+        val = __builtin_bswap32(v1);
+      } else if (funct3 == 5 && funct7 == 0x30) {
+        val = uint32_t(((uint64_t(v1) << 32) | v1) >> shamt);
+      } else
+#endif
       switch (funct3) {
       case 0: val = v1 + imm; break;
       case 1:
@@ -432,6 +451,25 @@ public:
         case 7: val = v1 & v2; break;
         default: break;
         }
+#ifdef EXN_ZBA_ZBB
+      } else if (funct7 == 0x10 && (funct3 == 2 || funct3 == 4 || funct3 == 6)) {
+        val = v2 + (v1 << (funct3 / 2));
+      } else if (funct7 == 0x20 && funct3 == 4) {
+        val = v1 ^ ~v2;
+      } else if (funct7 == 0x20 && funct3 == 6) {
+        val = v1 | ~v2;
+      } else if (funct7 == 0x20 && funct3 == 7) {
+        val = v1 & ~v2;
+      } else if (funct7 == 4 && funct3 == 4 && rs2 == 0) {
+        val = v1 & 65535u;
+      } else if (funct7 == 5 && funct3 >= 4) {
+        bool less = (funct3 & 1) ? (v1 < v2) : (int32_t(v1) < int32_t(v2));
+        val = (less != bool(funct3 & 2)) ? v1 : v2;
+      } else if (funct7 == 0x30 && (funct3 == 1 || funct3 == 5)) {
+        uint64_t repeated = (uint64_t(v1) << 32) | v1;
+        unsigned shift = v2 & 31;
+        val = uint32_t(repeated >> (funct3 == 1 ? 32 - shift : shift));
+#endif
       } else if (funct7 == 0x20u && (funct3 == 0u || funct3 == 5u)) {
         val = (funct3 == 0u)
                   ? (v1 - v2)
