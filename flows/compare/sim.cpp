@@ -31,7 +31,10 @@ struct Burst {
     void next() { addr += step; --beats; }
 };
 int main(int argc,char **argv) {
-    if (argc != 2) return 2;
+    if (argc != 2 && argc != 3) return 2;
+    const int latency = argc == 3 ? std::atoi(argv[2]) : 1;
+    if (latency < 1 || latency > 64) return 2;
+    int first_beat = 0;
     Verilated::commandArgs(argc,argv);
     Core d;
     std::vector<uint32_t> ram(1024*1024);
@@ -49,7 +52,7 @@ int main(int argc,char **argv) {
     for(int t=-10;t<50000000 && !Verilated::gotFinish();++t) {
         d.clk=0; d.rst_n=t>=0;
         d.m_axi_arready=!rd.beats;
-        d.m_axi_rvalid=rd.beats!=0;
+        d.m_axi_rvalid=rd.beats!=0 && t>=first_beat;
         d.m_axi_rdata=data;
         d.m_axi_rid=rd.id;
         d.m_axi_rlast=rd.beats==1;
@@ -62,6 +65,7 @@ int main(int argc,char **argv) {
             if(d.m_axi_rvalid && d.m_axi_rready) rd.next();
             if(d.m_axi_arvalid && d.m_axi_arready) {
                 rd.start(d.m_axi_araddr,d.m_axi_arlen,d.m_axi_arsize,d.m_axi_arburst,d.m_axi_arid);
+                first_beat=t+latency;
                 ++reads;
             }
             if(b && d.m_axi_bready) b=false;

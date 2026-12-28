@@ -1,10 +1,22 @@
 # Paired RV32 RTL measurements
 
+[Optional unified L2 and AXI latency sweep](L2.md)
+
+See [current measurements](RESULTS.md) for the updated front end, radix-4 divider, optional Zba/Zbb and [four additional cores](peers/README.md). The snapshots below cover earlier designs.
+
 Run `make compare` from the repository root. This builds two Verilator simulators, builds each image once and runs all 20 images on both simulators. Set `JOBS=2` to limit the number of concurrent simulations. The normal `make test` flow stays independent.
 
 * `make compare-setup` downloads pinned sources under `build/compare`. It applies the HPDcache bufferable patch shipped with the selected CVA6 revision. The Apple Silicon default downloads and verifies the xPack GCC 15.2.0-1 archive. Allow several GB for tools and builds. Other hosts should supply an RV32IMC multilib GCC with newlib, for example `make compare RV_PREFIX=/opt/toolchain/bin/riscv-none-elf-`.
 * `make compare-rtl` and `make compare-programs` build the simulators and programs separately. Use Python 3.9+, Bash, Git, a C++ compiler and Verilator (tested with 5.054). The source revisions and tool archive digest are in [setup.sh](setup.sh).
 * `python3 flows/compare/run.py` reuses the existing binaries. Inspect `build/compare/runs` for logs and `build/compare/results.csv` for the last successful run. [baseline.csv](baseline.csv) preserves the initial measurements outside the build directory. Compare image hashes before comparing revisions.
+
+## Scheduling experiments
+
+After `make compare`, use `bash flows/compare/schedule.sh` for two GCC and two Clang profiles. GCC supplies the shared newlib sysroot and linker. Set `RV_CLANG` to an RV32-capable clang executable and `RV_PREFIX` to the same GCC prefix used for the reference. Results go to `build/compare/schedule.csv` and leave the paired images unchanged. See [compiler results](RESULTS.md#compiler-scheduling).
+
+## Cache sensitivity
+
+After `make compare`, run `python3 flows/compare/cache.py` to rebuild 4/4, 8/4 and 4/8 KiB I/D variants. The script rechecks hashes, program status, CRC, retirement and timing buckets, then checks the 4/4 baseline against the paired run. Results go to `build/compare/cache.csv`. See the [archived sweep](cache.csv) and [interpretation](RESULTS.md#cache-sensitivity). Use `JOBS=2` to reduce simulation concurrency.
 
 ## Controls and limitations
 
