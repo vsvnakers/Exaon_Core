@@ -90,10 +90,14 @@ module exn_bpu #(
     endfunction
     wire [INDEX_BITS-1:0] idx2 = pred2_pc_hw[INDEX_BITS-1:0] ^ pred2_pc_hw[2*INDEX_BITS-1:INDEX_BITS];
     wire hit2 = btb_valid[idx2] && btb_tag[idx2] == pred2_pc_hw[30:INDEX_BITS];
-    assign {pred_taken,pred_target} = predict(pred_inst, pred_pc_hw, btb_hit,
+    // Materialize each function result before splitting it (Verilator 5.020 SIDEEFFECT).
+    wire [32:0] prediction = predict(pred_inst, pred_pc_hw, btb_hit,
         bht[pred_idx][1], hit_kind, btb_target[pred_idx], ras_has_entry, ras_top_hw);
-    assign {pred2_taken,pred2_target} = predict(pred2_inst, pred2_pc_hw, hit2,
+    wire [32:0] prediction2 = predict(pred2_inst, pred2_pc_hw, hit2,
         bht[idx2][1], btb_kind[idx2], btb_target[idx2], ras_has_entry, ras_top_hw);
+
+    assign {pred_taken, pred_target} = prediction;
+    assign {pred2_taken, pred2_target} = prediction2;
 
     wire [1:0] ras_next_tos = ras_tos + 2'd1;
     wire [1:0] ras_prev_tos = ras_tos - 2'd1;
