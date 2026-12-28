@@ -51,9 +51,9 @@ build() {
     "${prefix}objcopy" -O binary "$images/$name.elf" "$images/$name.bin"
 }
 build coremark -DCOREMARK "-DFLAGS_STR=\"-O2 -march=$arch\"" -DITERATIONS=3 -DHAS_FLOAT=0 -DHAS_TIME_H=0 -DUSE_CLOCK=0 \
-    -Icoremark -Icoremark/barebones coremark/core_{main,list_join,matrix,state,util}.c
-support=embench-iot/support
-for dir in embench-iot/src/*; do
+    -I../../third_party/coremark -I../../third_party/coremark/barebones ../../third_party/coremark/core_{main,list_join,matrix,state,util}.c
+support=../../third_party/embench-iot/support
+for dir in ../../third_party/embench-iot/src/*; do
     build "${dir##*/}" -DGLOBAL_SCALE_FACTOR=1 -DWARMUP_HEAT=1 -I"$support" \
         "$support/main.c" "$support/beebsc.c" "$dir"/*.c
 done

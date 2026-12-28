@@ -6,9 +6,26 @@ See [current measurements](RESULTS.md) for the updated front end, radix-4 divide
 
 Run `make compare` from the repository root. This builds two Verilator simulators, builds each image once and runs all 20 images on both simulators. Set `JOBS=2` to limit the number of concurrent simulations. The normal `make test` flow stays independent.
 
-* `make compare-setup` downloads pinned sources under `build/compare`. It applies the HPDcache bufferable patch shipped with the selected CVA6 revision. The Apple Silicon default downloads and verifies the xPack GCC 15.2.0-1 archive. Allow several GB for tools and builds. Other hosts should supply an RV32IMC multilib GCC with newlib, for example `make compare RV_PREFIX=/opt/toolchain/bin/riscv-none-elf-`.
-* `make compare-rtl` and `make compare-programs` build the simulators and programs separately. Use Python 3.9+, Bash, Git, a C++ compiler and Verilator (tested with 5.054). The source revisions and tool archive digest are in [setup.sh](setup.sh).
+* `make compare-setup` initializes the three comparison submodules and prepares the compiler. The RTL build applies the CVA6 bufferable patch to a temporary HPDcache copy under `build/compare`. The Apple Silicon default downloads and verifies the xPack GCC 15.2.0-1 archive. Allow several GB for tools and builds. Other hosts should supply an RV32IMC multilib GCC with newlib, for example `make compare RV_PREFIX=/opt/toolchain/bin/riscv-none-elf-`.
+* `make compare-rtl` and `make compare-programs` build the simulators and programs separately. Use Python 3.9+, Bash, Git, a C++ compiler and Verilator (tested with 5.054). The parent Git commit pins the sources. [setup.sh](setup.sh) pins the tool archive digest.
 * `python3 flows/compare/run.py` reuses the existing binaries. Inspect `build/compare/runs` for logs and `build/compare/results.csv` for the last successful run. [baseline.csv](baseline.csv) preserves the initial measurements outside the build directory. Compare image hashes before comparing revisions.
+
+## Reproduce a checkout
+
+Use Git with a normal clone. A source ZIP omits the submodules. The targets initialize only the required CVA6 dependencies (HPDcache, CVFPU and its divider). A recursive clone also downloads unrelated verification projects.
+
+```sh
+git clone --branch dev https://github.com/vsvnakers/Exaon_Core.git
+cd Exaon_Core
+git rev-parse HEAD                       # record this ID for repeat runs
+git ls-tree HEAD third_party/             # exact upstream commits
+make compare-deps                         # optional source prefetch
+# Outside Apple Silicon, set RV_PREFIX as described above.
+make compare
+bash flows/compare/peers/run.sh           # optional, initializes four more cores
+```
+
+For repeat runs, check out the recorded parent commit before running these commands. Use the same compiler and compare the 20 image hashes with [pipeline.csv](pipeline.csv) first. To refresh a dependency intentionally, check out the desired upstream commit inside its submodule, stage its path in the parent and rerun the comparison before committing. Keep local changes outside the benchmark checkouts. `make clean` removes build products and leaves the submodules in place.
 
 ## Scheduling experiments
 

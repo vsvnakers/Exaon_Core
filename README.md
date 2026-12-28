@@ -158,7 +158,7 @@ Tagged releases (`v*`) automatically publish ready-to-use artifacts via GitHub A
 
 ## RV32 comparison with CVA6
 
-Run `make compare` for paired CoreMark and Embench-IoT simulations. This optional target downloads pinned dependencies into the build directory. See the [measurement guide and baseline](flows/compare/README.md) for setup, timing boundaries and limitations.
+Run `make compare` for paired CoreMark and Embench-IoT simulations. A normal Git clone is enough. This target initializes pinned Git submodules under `third_party/` on demand. Use `make compare-deps peers-deps` to fetch all seven upstream projects ahead of time. Basic RTL tests need none of them. See the [measurement guide and baseline](flows/compare/README.md) for setup, timing boundaries and limitations.
 
 ## Dual issue
 

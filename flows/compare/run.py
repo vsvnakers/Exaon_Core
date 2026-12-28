@@ -57,7 +57,7 @@ def run(name):
 
 if __name__ == "__main__":
     (OUT / "runs").mkdir(exist_ok=True)
-    tests = sorted(d.name for d in (OUT / "embench-iot/src").iterdir() if d.is_dir())
+    tests = sorted(d.name for d in (ROOT / "third_party/embench-iot/src").iterdir() if d.is_dir())
     if len(tests) != 19:
         raise ValueError("Unexpected Embench version")
     with ThreadPoolExecutor(max_workers=int(os.getenv("JOBS", "6"))) as pool:

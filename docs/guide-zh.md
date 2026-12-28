@@ -47,6 +47,20 @@ iverilog -g2005 -DEXN_ZBA_ZBB -s exn_axi4_top -tnull -f rtl/filelist.f
 
 本轮本地验证使用 xPack GCC 15.2.0 和 Clang 23.1.7。开启扩展后，两者都从 C 代码生成了 `sh2add` 和 `rori`。部署基础版时保留基础编译参数，避免程序在没有扩展的核上触发非法指令异常。
 
+## 从社区源码复现跑分
+
+用 Git 克隆仓库，记录 `git rev-parse HEAD` 的结果。主仓库提交固定每个子模块的版本，可用 `git ls-tree HEAD third_party/` 查看。普通 `make test` 无需下载子模块。无需递归克隆整个 CVA6 验证环境。
+
+```sh
+make compare-deps   # 可选，预取 CVA6、CoreMark、Embench 和必要的嵌套依赖
+# 非 Apple Silicon 主机请按实际路径设置工具链
+# export RV_PREFIX=/opt/toolchain/bin/riscv-none-elf-
+make compare
+bash flows/compare/peers/run.sh  # 可选，自动拉取 Ibex、CV32E40P、CV32E40X 和 SCR1
+```
+
+复测时切回记录的主仓库提交，使用相同工具链，先核对 `build/compare/results.csv` 和[基线](../flows/compare/pipeline.csv)的 20 个镜像哈希。HPDcache 补丁只作用于构建目录的临时副本。旧版留在 `build/` 的源码不会参与新流程。
+
 ## 怎样读性能数字
 
 - **只看发射宽度**时，在同一版 RTL 上用 `bash flows/compare/width.sh` 关闭副槽作对照。双发射的 CoreMark 和 Embench 同频收益约为 19.5% 和 19.6%。
