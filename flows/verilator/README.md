@@ -2,6 +2,20 @@
 
 Cycle-accurate RTL lint, C++/SystemVerilog DiffTest simulation, 64MB SoC/Linux simulation, and VCD waveform capture.
 
+## Compiler profiles
+
+From the repository root, choose one compiler per build. Both use the ILP32 ABI and freestanding linking. `make doctor` probes assembly, linking and objcopy. `make test` also checks the generated programs against the ISS.
+
+```sh
+make doctor test TOOLCHAIN=gcc CROSS_COMPILE=riscv64-unknown-elf-
+make doctor test TOOLCHAIN=llvm
+make test-zb TOOLCHAIN=llvm
+```
+
+GCC needs a matching objcopy and RV32 ILP32 support. A 64-bit tool prefix is fine if the toolchain accepts this target. For LLVM set `LLVM_BIN` to the directory containing clang and llvm-objcopy. Set `LLD` to override linker discovery. Use a new `BUILD_DIR` when changing compiler versions. The comparison suite separately requires a newlib multilib GCC selected by `RV_PREFIX`.
+
+`make test-zb` builds the C tests with `-march=rv32imac_zicsr_zifencei_zba_zbb`. The extension assembly selects instructions locally. The default core regression uses the base ISA. The enabled programs live in `programs/<toolchain>_zb_c` and have a separate simulator.
+
 ## Targets
 
 ```sh
@@ -76,3 +90,9 @@ The exporter checks the cycle sum, DiffTest status and expected program/seed pai
 Start with seed 0 and the same RV32 binary. Check the binary SHA-256 in the CSV, load address and reset PC (0x80000000), ISA extensions, memory latency, cache sizes, cold start and EBREAK convention. Use a fresh build directory and record the revision and configuration of each core. Compare cycles and retired instructions before comparing IPC. Model backpressure separately, since equal random seeds alone do not guarantee matching bus timing. The issue buckets describe Exaon internals and require separate mapping for another pipeline.
 
 The current runner targets Exaon. A CVA6 adapter must supply equivalent loading, termination and measurement boundaries. Exclude platform-specific interrupt and MMIO tests until both harnesses expose the same devices.
+
+## Additional unit and ISA tests
+
+From the repository root, `make test-bpu` checks direct targets, cold direction, tag collisions, training, return prediction and flushing. It runs as part of `make test`. Use `make test-zb` to exhaust the standalone decode inputs, check 1,736,704 operand cases and check disabled-extension traps, then rerun the suite with `EXN_ZBA_ZBB` enabled and compare the extension instructions against the C++ reference model.
+
+Run `make test-cache` from the repository root with Icarus Verilog installed. The standalone bench drives every line offset, inter-beat gaps, stalled fetch responses, error beats, invalidations, flushes and partial stores. It checks 48 instruction fills and 40 data fills. This test is separate from the Verilator-only default.

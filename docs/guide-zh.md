@@ -1,0 +1,102 @@
+# Exaon Core 上手与性能分析
+
+[共享 L2 容量与延迟实验](../flows/compare/L2.md) · [160 组实测数据](../flows/compare/l2.csv)
+
+先用 `make doctor` 检查工具链，再跑 `make test`。如果只想看性能结论，可以直接读[同频跑分与时序报告](../flows/compare/RESULTS.md)。所有命令都从仓库根目录执行。
+
+## 一条指令怎样通过六级流水线
+
+| 阶段 | 硬件在做什么 | 观察重点 |
+|---|---|---|
+| IF 取指 | 从 I-Cache 取指，拼接跨字的 32 位指令，展开压缩指令并预测跳转 | 8 个半字的队列和两个缓冲槽能否持续供给 ID |
+| ID 译码与配对 | 读寄存器，用记分牌判断操作数何时可用 | 相邻两条是否独立，第二条能否在副槽执行 |
+| EX 执行 | 运算、解析分支、发起乘除法 | 预测错误时重定向，除法迭代时阻塞 |
+| MEM 访存 | 处理地址翻译、缓存访问、原子操作和异常 | 缺失等待会同时阻塞两个槽 |
+| WB 结果选择 | 汇合运算、乘法与访存结果 | 可向下一条依赖指令前递 |
+| COMMIT 提交 | 按程序顺序更新寄存器和退休计数 | 每周期退休 0、1 或 2 条，较老指令异常时取消年轻指令 |
+
+**六级表示一条指令经过的阶段数，双发射表示每周期最多发出两条。** 例如 `lw a0, 0(a1)` 与紧随其后的 `addi t0, t0, 1` 可以配对。把第二条换成 `addi t0, a0, 1` 就必须等加载结果。即使两条都独立，第二条若也是加载，仍要等主槽空出来。
+
+软件按普通 RISC-V 顺序编写，无需手动组包。编译器可以把独立运算排在加载和消费者之间。更改调度后先看总周期和退休指令数，单看 IPC 容易把多执行了指令误当成性能提高。
+
+## 编译器和验证工具怎么选
+
+| 任务 | 工具与配置 | 验证命令 |
+|---|---|---|
+| 裸机汇编和 C | RISC-V GCC 与同前缀 binutils，或 Clang、LLD、llvm-objcopy | `make doctor test TOOLCHAIN=llvm` 或下方 GCC 命令 |
+| 可选位操作 | 硬件宏 `EXN_ZBA_ZBB`，C 编译目标 `rv32imac_zicsr_zifencei_zba_zbb` | `make test-zb` 同时验证关闭时的非法指令异常 |
+| RTL 语法和仿真 | Verilator 5、C++17、Python 3，另用 Icarus 检查 Verilog-2005 | `make lint` 与下方 Icarus 命令 |
+| CoreMark 与 Embench | 支持 RV32IMC/ILP32、含 newlib 的 GCC multilib 工具链 | `make compare`，详见[跑分环境](../flows/compare/README.md) |
+| 综合与时序 | Yosys、OpenROAD，固定镜像的 Docker 脚本 | `bash flows/openroad/measure.sh` |
+
+```sh
+# GCC 前缀包括末尾的短横线。支持 RV32 的 riscv64 工具链也可以用。
+make doctor test TOOLCHAIN=gcc CROSS_COMPILE=riscv64-unknown-elf-
+make test-zb TOOLCHAIN=gcc CROSS_COMPILE=riscv64-unknown-elf-
+
+# LLVM 可用 LLVM_BIN 指定工具目录，用 LLD 指定链接器文件。
+make doctor test TOOLCHAIN=llvm
+make test-zb TOOLCHAIN=llvm
+
+# 两种硬件配置分别展开顶层
+iverilog -g2005 -s exn_axi4_top -tnull -f rtl/filelist.f
+iverilog -g2005 -DEXN_ZBA_ZBB -s exn_axi4_top -tnull -f rtl/filelist.f
+```
+
+默认软件目标为 RV32IMAC、Zicsr、Zifencei，使用 ILP32 软浮点 ABI。基础测试不依赖目标端 libc。外部工具链切换版本时指定新目录，例如 `BUILD_DIR=build/clang18`。比较套件单独使用 `RV_PREFIX`，不会随 `TOOLCHAIN=llvm` 切换。基准程序使用各核共有的 RV32IMC 指令，计时代码还使用 CSR 指令。
+
+本轮本地验证使用 xPack GCC 15.2.0 和 Clang 23.1.7。开启扩展后，两者都从 C 代码生成了 `sh2add` 和 `rori`。部署基础版时保留基础编译参数，避免程序在没有扩展的核上触发非法指令异常。
+
+## 怎样读性能数字
+
+- **只看发射宽度**时，在同一版 RTL 上用 `bash flows/compare/width.sh` 关闭副槽作对照。双发射的 CoreMark 和 Embench 同频收益约为 19.5% 和 19.6%。
+- **比较整版设计**时，旧五级单发射与新版六级双发射还存在前端、预测器和除法器差异。两者同频收益分别为 40.7% 和 52.3%。
+- **计入频率**时，用旧版周期数除以新版周期数，再乘以新版频率与旧版频率之比。上一版的 197.90 MHz 来自 CTS 后的布局估计，5 ns 目标仍差 53 ps。正式判断还需布线和寄生参数提取。
+- **检查瓶颈**时，`id_empty` 是译码级无指令的周期，`mem_wait` 是等待访存的周期。一次缓存缺失可能阻塞多个周期，不能把缺失次数直接加进停顿周期。[计数器实现](../flows/compare/profile.sv)给出了分类优先级。
+
+## 前端与执行单元优化
+
+- **取指和缓存**。I-Cache 并行读取两路数据，同一行内从第 2 个字开始也能取两个字。补行时，所需两个字到齐就可以恢复取指，后续数据继续填入缓存。D-Cache 在最后一拍返回，仍然检查整行错误。用 `make test-cache` 验证错误、背压、失效和部分写入。
+- **分支预测**。JAL 直接从指令得到目标，保留调用栈训练。条件分支只有在静态预测失败时才分配表项。CoreMark 误预测数从 16,397 降至 14,345。
+- **编译器**。`make compare` 后执行 `bash flows/compare/schedule.sh`。默认 Clang 相对默认 GCC 的 CoreMark 和 Embench 吞吐量分别提高 4.75% 和 4.71%，但只有 9 项更快。保留原 GCC 二进制做跨核比较，针对实际负载选择编译参数。
+- **复测**。相对上一版六级双发射，同频 CoreMark 从 887,406 降至 874,236 周期，Embench 吞吐量提升 2.94%。[逐项结果](../flows/compare/pipeline.csv)和[编译器实验](../flows/compare/schedule.csv)分开记录。
+
+### 200 MHz 时序与面积（加入可选 L2 和 SRAM 分银行之前）
+
+原始 CTS 后新版只有 174.26 MHz。用 `bash flows/openroad/close.sh 测量目录` 对两版执行相同的时序修复后，旧版估算 203.03 MHz，新版 202.48 MHz。新版建立和保持余量分别为 61.3 ps 和 84.2 ps，总负余量为零。按各自估算频率折算，CoreMark 和 Embench 提升 1.23% 和 2.66%，面积增加 4.27%。两者都能以 200 MHz 为布局阶段目标，布线后仍需重新验证。[物理结果](../flows/openroad/closure.csv)
+
+## 上一版的瓶颈与实验依据
+
+[缓存对照数据](../flows/compare/cache.csv)来自 20 个相同二进制文件，每个程序分别运行 I/D 容量为 4/4、8/4、4/8 KiB 的三种配置。其余参数相同。下表的提升均为同频结果，扩大缓存后的面积和频率待测。
+
+| 优先级 | 证据 | 建议的小实验和验收指标 |
+|---|---|---|
+| 1. 取指时序 | 最差路径从 `issue_pc[1]` 到 `hit_next[25]` | 先检查地址选择、跨字和下一字命中逻辑的扇出。改动后重复相同 CTS 流程，检查 setup、hold 和 20 项周期数 |
+| 2. 指令供给 | I-Cache 扩到 8 KiB 后，nsichneu 提升 19.83%，nettle-sha256 提升 24.58%，Embench 整体提升 2.26% | 先统计热点代码的组冲突，再比较小型受害者缓存和扩大容量。跟踪 `imiss`、`id_empty`、面积和时序 |
+| 3. 数据访问 | D-Cache 扩到 8 KiB 后，tarfind 提升 21.47%，xgboost 仅提升 0.15%，Embench 整体提升 3.04% | 给 xgboost 分开统计补行、脏行回写和总线等待。根据地址复用情况决定是否尝试关键字优先返回 |
+| 4. 编译器调度 | CoreMark 有 8.7% 的周期归入 `raw_wait`，sglib-combined 为 9.6% | 先对 GCC 和 Clang 的同一 C 内核比较反汇编、依赖距离、代码大小与总周期。保持 ABI，分开记录不同二进制的结果 |
+
+**建议保留 4/4 KiB 作为默认对照。** 增大任一缓存对 CoreMark 的收益都不足 0.4%。
+
+```sh
+# 已完成 make compare 时可以直接执行第二行
+make compare
+python3 flows/compare/cache.py
+```
+
+输出为 `build/compare/cache.csv`。脚本会复核镜像哈希、退休数、程序校验结果和周期分类。更改 RTL 后请先重跑基础对照。
+
+## P0 SRAM 分银行结果
+
+I-Cache 每路按字地址奇偶拆分，两个相邻字可以并行读取。4 KiB 配置由四个 256 × 32 位的数据存储体组成。可选的 32 KiB L2 按缓存行交错分配，四个存储体各有 512 行，每行包含 128 位数据和 17 位标签。L1 D-Cache 维持原有组合命中路径。详见[地址映射](architecture.md#banked-sram-organization)。
+
+| 独立 4 KiB I-Cache | 分银行前 | 分银行后 |
+|---|---:|---:|
+| 数据数组数 | 2 | 4 |
+| 每个数组的读端口 | 2 | 1 |
+| MUX2_X1 单元 | 46,208 | 37,448 |
+| 逻辑映射面积 µm² | 398,915 | 337,884 |
+
+Yosys 0.68 在两版上使用相同的 Nangate45 typical 库和 ABC strash/map 流程，突发取指开启。标准单元映射面积降低 15.30%。此处用触发器和逻辑门实现存储，未使用代工厂 SRAM 宏。未布局的独立模块时序受未缓冲的高扇出网络影响，不能据此推断整核主频。本轮没有重新验证整核 200 MHz。
+
+用 `make check-banks` 检查 Yosys 推断，用 `make test-cache test-l2` 验证存储体选择、背压和冲突。运行 `python3 flows/compare/l2.py` 后将 `build/compare/l2.csv` 与 [原始数据](../flows/compare/l2.csv) 比较，本轮 160 行结果完全相同。

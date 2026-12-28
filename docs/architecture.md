@@ -10,12 +10,24 @@ Exaon Core (`exn_axi4_top`) integrates a 6-stage in-order **RV32IMAC + Zicsr + Z
 
 | Stage | Key Modules | Responsibilities |
 | :--- | :--- | :--- |
-| **IF** | `exn_ifetch`, `exn_rvc_dec`, `exn_bpu` | Fetches up to two adjacent 32-bit words within a cache line from `exn_icache` via `exn_mmu` into a 8-halfword prefetch queue, supporting 16-bit RV32C compressed instructions and word-spanning 32-bit instructions. Queries halfword-indexed `exn_bpu` (32-BTB / 32-BHT / 4-RAS) with same-cycle taken-branch fast-redirect. |
+| **IF** | `exn_ifetch`, `exn_rvc_dec`, `exn_bpu` | Fetches up to two adjacent 32-bit words within a cache line from `exn_icache` via `exn_mmu` into an 8-halfword prefetch queue, supporting 16-bit RV32C compressed instructions and word-spanning 32-bit instructions. Queries halfword-indexed `exn_bpu` (64-BTB / 64-BHT / 4-RAS) with same-cycle taken-branch fast-redirect. |
 | **ID** | `exn_regfile`, `exn_imm_gen` | Reads `x1..x31` (`x0` hardwired zero), resolves full EX/MEM/WB operand forwarding, and interlocks on load-use, atomic RMW, or multi-cycle M-extension hazards. |
-| **EX** | `exn_decoder`, `exn_alu`, `exn_branch`, `exn_mul_pipe`, `exn_div`, `exn_csr` | Decodes RV32IMAC + system operations, executes integer ALU and branch resolution (training/correcting `exn_bpu`), runs flushable 3-stage pipelined multiply (`exn_mul_pipe`) or 32-cycle restoring divide (`exn_div`), and executes M/S/U CSR read-modify-write and privilege checks. |
+| **EX** | `exn_decoder`, `exn_alu`, `exn_branch`, `exn_mul_pipe`, `exn_div`, `exn_csr` | Decodes RV32IMAC + system operations, executes integer ALU and branch resolution (training/correcting `exn_bpu`), runs flushable 3-stage pipelined multiply (`exn_mul_pipe`) or 16-iteration radix-4 divide (`exn_div`), and executes M/S/U CSR read-modify-write and privilege checks. |
 | **MEM** | `exn_amo_alu`, `exn_mmu`, `exn_dcache` | Performs byte/halfword/word alignment, store-strobe generation, 2-phase atomic RMW (`LR.W`/`SC.W`/`AMO*.W`), Sv32 data address translation (0-cycle DTLB hit), 1-cycle L1D hits, L1I store snooping, and precise Load/Store/AMO page-fault reporting. |
 | **WB** | `exn_core` | Selects both results, including the multiplier result on the older slot. |
 | **COMMIT** | `exn_core`, `exn_regfile`, `exn_csr` | Writes up to two GPRs, increments minstret by 0, 1 or 2 and emits ordered `retire_*` then `retire2_*` records. |
+
+### Fetch and execution changes
+
+A two-entry fall-through buffer absorbs decoded instructions from IF when ID stalls. Its registered occupancy controls fetch acceptance, breaking the combinational path from MEM stalls to fetch advancement. A pending fetch reserves up to four halfwords. Redirects discard older fetch responses and clear buffered wrong-path instructions. Interrupt restart uses the oldest pending PC.
+
+The BTB folds two six-bit slices of the halfword PC with XOR. A tag mismatch uses the direct JAL target or predicts backward conditional branches taken. Direct JAL instructions keep their decoded target and train the return stack on calls without evicting BTB entries. A conditional branch allocates a two-bit counter only when the static prediction is wrong. Resident branches train on both outcomes. EX forwards the pending call return address to the four-entry return stack lookup.
+
+The I-cache registers data from both ways and selects the matching way in the response stage. Word offsets 0, 1 and 2 return a pair. Offset 3 returns one word so no pair crosses a cache line or a translation boundary. For a four-beat fill, the first pair can restart fetch on the second or third beat. The cache continues fetching the line tail and blocks another lookup until it drains. A failed tail, matching store invalidation or flush prevents installation. A pair already delivered successfully is never replayed.
+
+The D-cache responds on the last refill beat. The requested word comes from a saved beat or a bypass from the bus. Error checks include all beats. Uncached accesses retain their separate response cycle.
+
+The divider produces two quotient bits per iteration by testing three multiples of the absolute divisor. EX remains blocked during division. Define `EXN_ZBA_ZBB` to enable shift-add and basic bit manipulation in both ALU slots. The option defaults off. See the [Zba](https://github.com/riscv/riscv-opcodes/blob/master/extensions/rv_zba), [Zbb](https://github.com/riscv/riscv-opcodes/blob/master/extensions/rv_zbb) and [RV32-specific](https://github.com/riscv/riscv-opcodes/blob/master/extensions/rv32_zbb) encodings.
 
 ### Hazard, Coherence & Exception Handling
 
@@ -72,6 +84,7 @@ Default address decode in `exn_icache`, `exn_dcache`, and `exn_axi_router`:
 | `ICACHE_INDEX_BITS` | `4` (512 B) | `7` (4 KB) | 2-way L1I set index bits (`2^N` sets × 2 ways × 16 B) |
 | `ICACHE_BURST_ENABLE` | `0` | `1` | Enable 4-word AXI4 INCR burst fills in `0x8000_0000` region |
 | `DCACHE_INDEX_BITS` | `4` (512 B) | `7` (4 KB) | 2-way WB L1D set index bits (`2^N` sets × 2 ways × 16 B) |
+| `L2_INDEX_BITS` | `0` | `0` | Unified read cache disabled by default. Set to 11 for 32 KiB. |
 | `ENABLE_CLINT` | `1` | `1` | Instantiate internal CLINT (`msip`, `mtime`, `mtimecmp`) |
 | `CLINT_BASE_HI` | `16'h0200` | `16'h0200` | Upper 16 bits of internal CLINT base address |
 | `MTIME_DIV` | `1` | `10` | Clock divider for CLINT `mtime` increment rate |
@@ -82,24 +95,31 @@ Default address decode in `exn_icache`, `exn_dcache`, and `exn_axi_router`:
 
 ### Functional & DiffTest Coverage
 
-Every test program below is verified instruction-by-instruction against the C++17 RV32IMAC + M/S/U + Sv32 golden ISS (`tb/exn_difftest.hpp`) across 4 randomized AXI4 backpressure seeds (`0, 1, 7, 42`):
+Core programs use the C++17 reference ISS (`tb/exn_difftest.hpp`) under four AXI backpressure seeds (0, 1, 7, 42). Standalone units and SoC boot tests use separate checks.
 
-- **Unit**: `exn_muldiv_tb.cpp` — 21,152 directed & randomized vectors for `exn_mul_pipe` and `exn_div`
+- **Issue and recovery** — `test_dual.S`, `test_scoreboard.S`, `test_fence.S` and the standalone predictor tests
+- **Optional instructions** — `make test-zb` checks disabled traps, standalone decode and arithmetic, directed assembly and compiler-generated C workloads
+
+- **Unit**: `exn_muldiv_tb.cpp` — 29,344 directed & randomized vectors for `exn_mul_pipe` and `exn_div`
 - **ISA & Compliance**: `smoke_rv32im.S`, `exceptions.S`, `test_isa_rv32im.S`, `test_rv32ac.S` (full RV32C + LR/SC/AMO)
 - **Privilege & MMU**: `test_priv_msu.S` (M/S/U transitions, `medeleg`/`mideleg`, `SRET`, `time` CSR), `test_sv32_mmu.S` (4KB/4MB walk, dirty L1D PTE coherence, Inst/Load/Store page faults, `SUM`)
 - **Cache Stress & C Benchmarks**: `test_cache_torture.c`, `bench_branch.S`, `bench_mem.S`, `bench_muldiv.S`, `bench_c_kernel.c`, `bench_real_suite.c`
 - **SoC & Firmware**: `test_soc_uart_plic.S` (NS16550A TX/RX + PLIC S-mode external IRQ claim/complete) and official **RustSBI v0.4.1** S-mode handoff smoke test on `Vexn_axi4_top`
 
-### Microarchitecture Speedup Progression (`seed=0`, DiffTest Verified)
+### Current performance
 
-| Workload | Baseline (cyc / IPC) | +BPU & 1-cyc IF | +2-way L1I/L1D | +3-stage Mul (Final) | Speedup |
+See the [dual-issue comparison](../flows/compare/RESULTS.md) for matched workloads, physical timing and the width-one control. The table below records earlier experiments with smaller, directed programs.
+
+### Historical single-issue measurements (`seed=0`, DiffTest Verified)
+
+| Workload | Baseline (cyc / IPC) | +BPU & 1-cyc IF | +2-way L1I/L1D | +3-stage Mul | Speedup |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | `bench_branch.S` | 14,804 / 0.375 | 7,579 / 0.732 | 6,637 / 0.836 | 6,637 / 0.836 | **2.23x** |
 | `bench_mem.S` | 14,602 / 0.339 | 10,020 / 0.495 | 7,728 / 0.641 | 7,728 / 0.641 | **1.89x** |
 | `bench_muldiv.S` | 15,818 / 0.127 | 14,122 / 0.142 | 14,122 / 0.142 | 5,887 / 0.340 | **2.69x** |
 | `bench_c_kernel.c` (`-O2`) | 18,197 / 0.261 | 14,923 / 0.319 | 9,044 / 0.526 | 7,515 / 0.633 | **2.42x** |
 
-## 7. RTL Module Inventory (23 Verilog-2005 Modules)
+## 7. RTL Module Inventory (25 Verilog-2005 Modules)
 
 | Module | Path | Role |
 | :--- | :--- | :--- |
@@ -107,18 +127,20 @@ Every test program below is verified instruction-by-instruction against the C++1
 | `exn_core` | `rtl/core/exn_core.v` | 6-stage RV32IMAC + M/S/U pipeline and control |
 | `exn_ifetch` | `rtl/core/exn_ifetch.v` | 8-halfword instruction prefetch queue with BPU fast-redirect |
 | `exn_rvc_dec` | `rtl/core/exn_rvc_dec.v` | RV32C 16-bit compressed instruction decompressor |
-| `exn_bpu` | `rtl/core/exn_bpu.v` | Halfword-indexed branch predictor (32-BTB, 32-BHT, 4-RAS) |
+| `exn_bpu` | `rtl/core/exn_bpu.v` | Halfword-indexed branch predictor (64-BTB, 64-BHT, 4-RAS) |
 | `exn_decoder` | `rtl/core/exn_decoder.v` | RV32IMAC + Zicsr + privileged instruction decoder |
 | `exn_imm_gen` | `rtl/core/exn_imm_gen.v` | Immediate sign-extension generator |
 | `exn_regfile` | `rtl/core/exn_regfile.v` | 32×32 GPR register file with four read ports and two write ports (`x0` hardwired zero) |
+| `exn_bitmanip` | `rtl/core/exn_bitmanip.v` | Optional RV32 Zba and Zbb decode and execution |
 | `exn_alu` | `rtl/core/exn_alu.v` | 32-bit integer ALU |
 | `exn_amo_alu` | `rtl/core/exn_amo_alu.v` | RV32A atomic read-modify-write ALU (`AMO*.W`) |
 | `exn_branch` | `rtl/core/exn_branch.v` | Conditional branch comparator |
 | `exn_mul_pipe` | `rtl/core/exn_mul_pipe.v` | Flushable 3-stage pipelined 32×32 multiplier |
-| `exn_div` | `rtl/core/exn_div.v` | Flushable 32-cycle restoring divider |
+| `exn_div` | `rtl/core/exn_div.v` | Flushable 16-iteration radix-4 divider |
 | `exn_muldiv` | `rtl/core/exn_muldiv.v` | RV32M execution wrapper (`exn_mul_pipe` + `exn_div`) |
 | `exn_csr` | `rtl/core/exn_csr.v` | M/S/U CSR file, delegation, PMP, and 64-bit counters |
 | `exn_mmu` | `rtl/mmu/exn_mmu.v` | Sv32 MMU (16-entry ITLB/DTLB + L1D-coherent 2-level PTW) |
+| `exn_sram_bank` | `rtl/cache/exn_sram_bank.v` | Synchronous single-port memory shared by the I-cache and optional L2 designs |
 | `exn_icache` | `rtl/cache/exn_icache.v` | 2-way set-associative L1 I-cache (16B lines, snoopable) |
 | `exn_dcache` | `rtl/cache/exn_dcache.v` | 2-way write-back/write-allocate L1 D-cache (16B lines) |
 | `exn_axi_arbiter` | `rtl/bus/exn_axi_arbiter.v` | Concurrent read/write AXI4 arbiter with hazard guard |
@@ -126,3 +148,37 @@ Every test program below is verified instruction-by-instruction against the C++1
 | `exn_clint` | `rtl/bus/exn_clint.v` | Core-local interruptor (`msip`, 64-bit `mtime`/`mtimecmp`) |
 | `exn_plic` | `rtl/bus/exn_plic.v` | SiFive-compatible PLIC (M-mode Context 0, S-mode Context 1) |
 | `exn_uart16550` | `rtl/bus/exn_uart16550.v` | NS16550A-compatible serial controller with 16B RX FIFO |
+
+## Banked SRAM organization
+
+Both caches instantiate `exn_sram_bank`. Each instance has one address, one enable and a write select. A write and a read cannot occur on the same port in one cycle. Deasserting enable holds the output. Reset clears cache validity outside SRAM.
+
+| 4 KiB I-cache offset in words | Even bank row within set | Odd bank row within set | Return order |
+|---|---:|---:|---|
+| 0 | 0 | 0 | even, odd |
+| 1 | 1 | 0 | odd, even |
+| 2 | 1 | 1 | even, odd |
+| 3 | disabled | 1 | odd only |
+
+Each way uses two 256 × 32 data banks. Reads run in parallel with the existing tag lookup. Registered parity and way select order the output. A refill uses the beat parity to write one bank. A blocked response holds both bank outputs or the saved refill data. The L1 D-cache retains its combinational hit path.
+
+For the 32 KiB L2, physical address bits 5:4 select one of four banks. Each bank contains 512 rows of 128 data bits plus 17 tag bits. Valid bits remain separate for reset and write invalidation. The existing lookup and replay states keep the selected bank stable. Small test instances with fewer than eight lines reduce the bank count to keep a nonempty row address.
+
+Use `make check-banks` to check memory inference with Yosys before mapping. Use `make test-cache test-l2` to check returned words, stalls, fill errors, bank selection and replacement. These checks do not require a foundry memory compiler.
+
+## Optional unified L2 read cache
+
+Set `L2_INDEX_BITS` on `exn_axi4_top`. Zero bypasses L2. The tested values 10, 11 and 12 select 16, 32 and 64 KiB of data. Both L1 caches retain their original sizes. This is a single-core experiment with a direct-mapped read cache at the shared AXI arbiter.
+
+```text
+I-cache misses ─┐
+                ├─ arbiter → registered L2 lookup → hit → replay four words
+D-cache reads ──┘                                └ miss → AXI → fill on success
+D-cache writes ─── invalidate indexed L2 entry ──────────→ AXI
+```
+
+Only aligned four-beat, 32-bit reads in 0x80000000–0x8fffffff can populate the cache. The lookup adds one cycle to the read path, including bypasses. A hit supplies one word per cycle. The original write channel remains independent. A write drops the indexed entry even for an alias and blocks installation of a conflicting refill. A failed read leaves its victim untouched. Reset clears valid bits. The data and tag arrays use synchronous reads. A real implementation needs SRAM mapping, bank layout, timing and power analysis.
+
+There is no snoop interface for other bus masters. Keep the option disabled for memory updated by another bus master until the platform supplies cache maintenance or coherence. FENCE.I alone does not invalidate this L2.
+
+Run `make test-l2` for sharing, conflicts, write hazards, errors, bypass and reset. Run `make test-core L2_INDEX_BITS=11` for randomized core checks. See the [capacity study](../flows/compare/L2.md) for the benchmark configuration.
