@@ -80,7 +80,12 @@ module exn_icache #(
     wire hit0 = cacheable(cpu_addr[31:16]) && valid0[req_set] && (tag0[req_set] == req_tag);
     wire hit1 = cacheable(cpu_addr[31:16]) && valid1[req_set] && (tag1[req_set] == req_tag);
     wire hit  = hit0 || hit1;
-    wire victim_way = !valid0[req_set] ? 1'b0 : (!valid1[req_set] ? 1'b1 : lru[req_set]);
+    // Update LRU from the registered response, forwarding to a same-set
+    // miss accepted in that cycle. A held refill is not a new cache hit.
+    reg [INDEX_BITS-1:0] hit_set;
+    wire touch = state == HIT_RESP && !held_miss && cpu_resp_ready;
+    wire replace_way = touch && hit_set == req_set ? ~hit_way : lru[req_set];
+    wire victim_way = !valid0[req_set] ? 1'b0 : (!valid1[req_set] ? 1'b1 : replace_way);
 
     wire [INDEX_BITS-1:0] fill_set  = pending_addr[INDEX_BITS+3:4];
     wire [TAG_BITS-1:0]   fill_tag  = pending_addr[31:INDEX_BITS+4];
@@ -183,7 +188,9 @@ module exn_icache #(
                 end
             end
 
+            if (touch) lru[hit_set] <= ~hit_way;
             if (cpu_req_valid && cpu_req_ready && hit) begin
+                hit_set <= req_set;
                 hit_wide <= req_word != 2'd3;
                 hit_way  <= !hit0;
                 hit_odd <= req_word[0];
@@ -193,7 +200,6 @@ module exn_icache #(
                 IDLE: if (cpu_req_valid && cpu_req_ready) begin
                     if (hit) begin
                         hit_resp     <= 2'b00;
-                        lru[req_set] <= hit0 ? 1'b1 : 1'b0;
                         state        <= HIT_RESP;
                         perf_hit     <= 1'b1;
                     end else begin
@@ -212,7 +218,6 @@ module exn_icache #(
                     if (cpu_req_valid && cpu_req_ready) begin
                         if (hit) begin
                             hit_resp     <= 2'b00;
-                            lru[req_set] <= hit0 ? 1'b1 : 1'b0;
                             state        <= HIT_RESP;
                             perf_hit     <= 1'b1;
                         end else begin

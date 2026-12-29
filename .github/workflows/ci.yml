@@ -47,7 +47,7 @@ jobs:
         run: |
           iverilog -g2005 -s exn_axi4_top -tnull -f rtl/filelist.f
           iverilog -g2005 -DEXN_ZBA_ZBB -s exn_axi4_top -tnull -f rtl/filelist.f
-          make test-cache test-l2
+          make test-cache test-l2 test-fpga
 
       - name: Exercise the optional SystemVerilog SoC, DMA and concurrent memory ports
         run: make test-soc TOOLCHAIN=gcc

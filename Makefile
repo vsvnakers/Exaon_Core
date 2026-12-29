@@ -125,6 +125,9 @@ test-cache:
 	iverilog -g2012 -s exn_cache_tb -o "$(BUILD_DIR)/cache_tb" \
 		rtl/cache/exn_sram_bank.v rtl/cache/exn_icache.v rtl/cache/exn_data_bank.v rtl/cache/exn_dcache.v tb/exn_cache_tb.sv
 	vvp "$(BUILD_DIR)/cache_tb"
+	iverilog -g2012 -s exn_ifetch_tb -o "$(BUILD_DIR)/ifetch_tb" \
+		rtl/core/exn_rvc_dec.v rtl/core/exn_ifetch.v tb/exn_ifetch_tb.sv
+	vvp "$(BUILD_DIR)/ifetch_tb"
 	iverilog -g2012 -s exn_data_bank_tb -o "$(BUILD_DIR)/data_bank_tb" \
 		flows/openroad/dcache_bank.v tb/exn_data_bank_tb.sv
 	vvp "$(BUILD_DIR)/data_bank_tb"
@@ -209,3 +212,30 @@ test-warp:
 	$(VERILATOR) --binary --timing -j 4 --top-module exn_warp_tb --Mdir build/video/warp \
 		rtl/cache/exn_sram_bank.v -f rtl/soc/filelist.f rtl/gpu/exn_warp_load.sv tb/exn_warp_tb.sv
 	build/video/warp/Vexn_warp_tb
+
+.PHONY: test-fpga fpga-hello
+define fpga_image
+	@mkdir -p "$(BUILD_DIR)/fpga"
+	$(RVCC) -march=$(ISA_ARCH) -mabi=ilp32 -nostdlib -static -Wl,--build-id=none -Wl,-T,tb/programs/link.ld \
+		-o "$(BUILD_DIR)/fpga/$(1).elf" $(2)
+	$(OBJCOPY) -O binary "$(BUILD_DIR)/fpga/$(1).elf" "$(BUILD_DIR)/fpga/$(1).bin"
+	python3 scripts/bin2hex.py "$(BUILD_DIR)/fpga/$(1).bin" "$(BUILD_DIR)/fpga/$(1).hex"
+endef
+
+fpga-hello:
+	$(call fpga_image,hello,flows/fpga/hello.S)
+
+test-fpga: fpga-hello
+	$(VERILATOR) --lint-only -Wall --top-module exn_fpga_top -f rtl/filelist.f -f rtl/fpga/filelist.f
+	iverilog -g2005 -tnull -s exn_fpga_top -f rtl/filelist.f -f rtl/fpga/filelist.f
+	$(call fpga_image,test,tb/programs/test_fpga.S)
+	iverilog -g2012 -s exn_fpga_tb -o "$(BUILD_DIR)/fpga/tb" -f rtl/filelist.f -f rtl/fpga/filelist.f tb/exn_fpga_tb.sv
+	vvp "$(BUILD_DIR)/fpga/tb" "+HEX=$(BUILD_DIR)/fpga/test.hex" "+WORDS=$$(awk 'END {print NR}' "$(BUILD_DIR)/fpga/test.hex")"
+
+	vvp "$(BUILD_DIR)/fpga/tb" +HELLO "+HEX=$(BUILD_DIR)/fpga/hello.hex" "+WORDS=$$(awk 'END {print NR}' "$(BUILD_DIR)/fpga/hello.hex")"
+
+# Portable RTL check and resource estimate only. No board pins or vendor PHYs.
+.PHONY: synth-fpga
+synth-fpga:
+	@mkdir -p "$(BUILD_DIR)/fpga"
+	$(YOSYS) -q -l "$(BUILD_DIR)/fpga/xc7.log" -p 'read_verilog $(shell cat rtl/filelist.f rtl/fpga/filelist.f); synth_xilinx -family xc7 -top exn_fpga_top -noiopad; check -assert; stat -tech xilinx'

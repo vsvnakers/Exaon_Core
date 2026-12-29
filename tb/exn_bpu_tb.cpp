@@ -112,5 +112,28 @@ int main() {
   d.flush = 1;
   tick(d);
   expect(!d.pred_taken && !d.pred2_taken, "flush stack and targets");
+  // Conditional and indirect entries at the same PC must never supply
+  // each other's target, even after the underlying instruction changes.
+  d.flush = 0;
+  d.upd_pc_hw = d.pred_pc_hw = d.pred2_pc_hw = 0x102;
+  d.upd_target_hw = 0x777;
+  d.upd_valid = d.upd_is_ctrl = d.upd_taken = 1;
+  d.pred_inst = 0x00010067; // jalr x0,0(x2)
+  d.pred2_inst = branch(8);
+  tick(d);
+  expect(d.pred_taken && d.pred_target == 0xeee && !d.pred2_taken, "indirect only");
+  d.upd_is_cond = 1;
+  tick(d);
+  expect(d.pred_target == 0xeee && d.pred2_taken && d.pred2_target == 0x20c,
+         "independent tables and decoded target");
+  d.pred_inst = 0x13;
+  d.pred2_inst = jal(16);
+  d.eval();
+  expect(!d.pred_taken && d.pred2_target == 0x214, "ignore stale targets");
+  d.flush = 1;
+  d.pred_inst = 0x00010067;
+  d.pred2_inst = branch(8);
+  tick(d);
+  expect(!d.pred_taken && !d.pred2_taken, "flush both tables");
   std::puts("PASS exn_bpu: cold targets, alias isolation, training, RAS and flush");
 }

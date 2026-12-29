@@ -1,6 +1,6 @@
 # Historical RV32 dual-issue measurements
 
-See [eight stages versus six](EIGHT.md) for the current results.
+See [current front end versus P1](FRONTEND.md) and [eight stages versus six](EIGHT.md).
 
 [Per-program cycles and hashes](pipeline.csv) · [Area and timing](../openroad/measurements.csv) · [Benchmark controls](README.md) · [Physical flow](../openroad/README.md)
 

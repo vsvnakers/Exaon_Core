@@ -1,6 +1,6 @@
 # 四主设备 SoC 与共享缓存
 
-下文表格和随附 CSV 记录六级版 `3a7ff42`。当前命令运行八级版，见[八级复测](../compare/EIGHT.md)。
+下文表格和随附 CSV 记录六级版 `3a7ff42`。当前命令运行八级版，见[当前前端复测](../compare/FRONTEND.md)。
 
 在项目根目录运行。沿用 [CPU 对比环境](../compare/README.md) 的工具链和子模块。仅做互连测试可运行 `make test-fabric`。启动图形程序见 [Linux 游戏](../../sw/linux/demo/README.md)。
 
@@ -10,7 +10,7 @@ make bench-soc JOBS=5
 python3 flows/soc/report.py
 ```
 
-第一条验证背压、ID 路由、冲突回填、错误、预取和 DMA 数据。第二条重跑 29 组配置，每组 20 个程序，写入 `build/soc/soc.csv` 并打印报告。第三条独立读取仓库内的[已测数据](soc.csv)。脚本核对[参考镜像](../compare/pipeline.csv)的 SHA-256、退休数和 CRC，并检查 1 周期空载 P0 与[八级 CPU 基线](../compare/eight.csv)逐项同周期。
+第一条验证背压、ID 路由、冲突回填、错误、预取和 DMA 数据。第二条重跑 29 组配置，每组 20 个程序，写入 `build/soc/soc.csv` 并打印报告。第三条独立读取仓库内的[已测数据](soc.csv)。脚本核对[参考镜像](../compare/pipeline.csv)的 SHA-256、退休数和 CRC，并检查 1 周期空载 P0 与[八级 CPU 基线](../compare/frontend.csv)逐项同周期。
 
 ## 接入硬件
 

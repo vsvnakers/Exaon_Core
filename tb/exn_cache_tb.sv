@@ -186,6 +186,21 @@ module exn_cache_tb;
                 end
             end
         end
+        // Last hit was way 1. Accept a way-0 hit, then a same-set miss
+        // while retiring it. The delayed LRU update must evict way 1.
+        addr=BASE; ready=1; req=1; tick();
+        addr=BASE+128; ready=0; repeat (2) tick();
+        ready=1; #1;
+        if (!iv || !im || !ir || iw !== 100) $fatal(1,"hit to conflict miss");
+        tick(); req=0;
+        for (off=0;off<4;off=off+1) begin
+            beat=1; last=off==3; data=300+off; tick();
+        end
+        beat=0; last=0; req=1; addr=BASE; #1;
+        if (!ir || im) $fatal(1,"delayed LRU evicted most recent hit");
+        tick(); addr=BASE+64; #1;
+        if (!im || !iv || iw !== 100) $fatal(1,"wrong conflict victim");
+        $display("PASS delayed LRU forwarding across a stalled hit");
         $display("PASS both ways, all offsets and stalled bank outputs");
         $display("PASS 48 instruction and 40 data refill cases");
         $finish;

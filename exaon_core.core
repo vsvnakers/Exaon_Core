@@ -33,6 +33,12 @@ filesets:
       - rtl/top/exn_axi4_top.v
     file_type: verilogSource
 
+  fpga:
+    files:
+      - rtl/fpga/exn_uart_pins.v
+      - rtl/fpga/exn_fpga_top.v
+    file_type: verilogSource
+
   tb_linux:
     files:
       - tb/exn_linux_main.cpp: {file_type: cppSource}
@@ -107,6 +113,16 @@ targets:
         mode: lint-only
         verilator_options:
           - "-Wall"
+
+  lint_fpga:
+    description: Check the optional DDR, PCIe bridge, peripheral and UART wrapper
+    filesets: [rtl, fpga]
+    toplevel: exn_fpga_top
+    default_tool: verilator
+    tools:
+      verilator:
+        mode: lint-only
+        verilator_options: ["-Wall"]
 
   sim_linux:
     <<: *default

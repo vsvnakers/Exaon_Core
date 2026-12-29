@@ -56,7 +56,11 @@ module exn_ifetch #(
     reg [3:0]  q_count;
 
     reg [31:0] issue_pc;
-    reg [31:2] ic_pc;
+    // A fast redirect saves the accepted word unmodified. Apply its
+    // increment on the next cycle, off the decode -> prediction path.
+    reg [31:2] ic_base;
+    reg advance_base;
+    wire [31:2] ic_pc = advance_base ? ic_base + 30'd1 : ic_base;
     reg        first_half_skip;
     reg        ic_pending;
     reg        ic_drop;
@@ -110,7 +114,7 @@ module exn_ifetch #(
     wire [3:0] both_len = first_len + (out2_is_rvc ? 4'd1 : 4'd2);
     wire second_fault = head_is_16 ? (|q_err[1] || (!out2_is_rvc && |q_err[2])) :
                                      (|q_err[2] || (!out2_is_rvc && |q_err[3]));
-    assign bpu2_pc_hw = issue_pc[31:1] + (out_is_rvc ? 31'd1 : 31'd2);
+    assign bpu2_pc_hw = head_is_16 ? issue_pc[31:1] + 31'd1 : issue_pc[31:1] + 31'd2;
     wire second_ready = head_ready && !out_pred_taken && !out_rvc_illegal && !has_err0 &&
                         !has_err1 && q_count >= both_len && !second_fault &&
                         !(out2_is_rvc && illegal2);
@@ -140,8 +144,8 @@ module exn_ifetch #(
     wire bpu_fast_req = bpu_redirect && !ext_redirect;
     wire [31:2] fast_target = out_pred_taken ? out_pred_target[31:2] : bpu2_target[31:2];
     // Compute the sequential candidates in parallel with ready/redirect.
-    wire [31:2] plus_one = ic_pc + 30'd1;
-    wire [31:2] plus_two = ic_pc + 30'd2;
+    wire [31:2] plus_one = advance_base ? ic_base + 30'd2 : ic_base + 30'd1;
+    wire [31:2] plus_two = advance_base ? ic_base + 30'd3 : ic_base + 30'd2;
     wire [31:2] next_word = (ic_resp_fire && !ic_drop && wide) ? plus_one : ic_pc;
     assign ic_req_valid = ic_slot_free && !ic_drop && !hold_fetch && !ext_redirect &&
                           (bpu_fast_req || next_q_count <= 4'd4);
@@ -173,7 +177,8 @@ module exn_ifetch #(
         if (rst) begin
             q_count         <= 4'd0;
             issue_pc        <= RESET_PC;
-            ic_pc           <= RESET_PC[31:2];
+            ic_base         <= RESET_PC[31:2];
+            advance_base    <= 0;
             first_half_skip <= RESET_PC[1];
             ic_pending      <= 1'b0;
             ic_drop         <= 1'b0;
@@ -197,9 +202,11 @@ module exn_ifetch #(
                 if (bpu_fast_req && ic_accept) begin
                     ic_req_skip_q   <= redir_pc[1];
                     first_half_skip <= 1'b0;
-                    ic_pc           <= fast_target[31:2] + 30'd1;
+                    ic_base         <= fast_target;
+                    advance_base    <= 1;
                 end else begin
-                    ic_pc           <= redir_pc[31:2];
+                    ic_base         <= redir_pc[31:2];
+                    advance_base    <= 0;
                     first_half_skip <= redir_pc[1];
                     if (ic_pending && !ic_resp_fire)
                         ic_drop <= 1'b1;
@@ -208,10 +215,11 @@ module exn_ifetch #(
                 if (ic_accept) begin
                     ic_req_skip_q   <= first_half_skip;
                     first_half_skip <= 1'b0;
-                    ic_pc           <= (ic_resp_fire && !ic_drop && wide) ? plus_two : plus_one;
+                    ic_base         <= (ic_resp_fire && !ic_drop && wide) ? plus_two : plus_one;
                 end else begin
-                    ic_pc           <= next_word;
+                    ic_base         <= next_word;
                 end
+                advance_base <= 0;
                 q_count <= next_q_count;
                 for (j = 0; j < 8; j = j + 1) begin
                     q_half[j] <= n_half[j];

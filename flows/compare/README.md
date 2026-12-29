@@ -2,7 +2,7 @@
 
 [Optional unified L2 and AXI latency sweep](L2.md)
 
-See [eight-stage measurements](EIGHT.md) for current results and [six-stage measurements](RESULTS.md) for the updated front end, radix-4 divider, optional Zba/Zbb and [four additional cores](peers/README.md). The snapshots below cover earlier designs.
+See [front-end measurements](FRONTEND.md) for current results, [P1](EIGHT.md) for the original eight-stage core and [six-stage measurements](RESULTS.md) for the updated front end, radix-4 divider, optional Zba/Zbb and [four additional cores](peers/README.md). The snapshots below cover earlier designs.
 
 Run `make compare` from the repository root. This builds two Verilator simulators, builds each image once and runs all 20 images on both simulators. Set `JOBS=2` to limit the number of concurrent simulations. The normal `make test` flow stays independent.
 
@@ -75,7 +75,7 @@ The geometric mean speedup across the 19 Embench programs was 1.0554× for multi
 
 ## Eight-stage dual issue
 
-Run `make compare` and `bash flows/compare/width.sh` for the current eight-stage core. See [matched measurements](EIGHT.md) and [raw counters](eight.csv).
+Run `make compare` and `bash flows/compare/width.sh` for the current eight-stage core. Run `python3 flows/compare/frontend.py` to rebuild P1 and the current core with both cache sizes. See [matched measurements](FRONTEND.md) and [raw counters](frontend.csv).
 
 ## Six-stage dual issue
 

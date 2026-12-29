@@ -1,4 +1,8 @@
-module exn_uart16550 (
+module exn_uart16550 #(
+    // Zero preserves the simulation byte stream. A fixed-rate serializer
+    // needs one complete frame between writes to the holding register.
+    parameter TX_CYCLES = 0
+) (
     input             clk,
     input             rst,
 
@@ -59,7 +63,11 @@ module exn_uart16550 (
     wire [7:0] iir_val = {fifo_en ? 2'b11 : 2'b00, 2'b00,
                           rx_irq_en ? 4'h4 :
                           tx_irq_en ? 4'h2 : 4'h1};
-    wire [7:0] lsr_val = {2'b01, 1'b1, 4'b0000, rx_not_empty}; // TEMT=1, THRE=1, DR=rx_not_empty
+    localparam TX_BITS = TX_CYCLES > 1 ? $clog2(TX_CYCLES+1) : 1;
+    localparam [TX_BITS-1:0] TX_RELOAD = TX_CYCLES[TX_BITS-1:0];
+    reg [TX_BITS-1:0] tx_left;
+    wire tx_idle = tx_left == 0;
+    wire [7:0] lsr_val = {1'b0, tx_idle, tx_idle, 4'b0000, rx_not_empty};
 
     // Byte lane extract for writes (handles both byte sb and word sw)
     wire [7:0] wr_byte = (awaddr[1:0] == 2'd0) ? wdata[7:0]   :
@@ -81,17 +89,19 @@ module exn_uart16550 (
     end
 
     assign arready = !rvalid;
-    assign awready = wvalid && !bvalid;
-    assign wready  = awvalid && !bvalid;
+    wire wr_ok = !bvalid && (tx_idle || dlab || awaddr[2:0] != 0);
+    assign awready = wvalid && wr_ok;
+    assign wready  = awvalid && wr_ok;
 
     wire rd_fire = arvalid && arready;
-    wire wr_fire = awvalid && wvalid && !bvalid;
+    wire wr_fire = awvalid && awready;
     wire rx_pop  = rd_fire && (araddr[2:0] == 3'd0) && !dlab && rx_not_empty;
     wire rx_push = rx_valid && rx_not_full;
     wire rx_clr  = wr_fire && (awaddr[2:0] == 3'd2) && wr_byte[1];
 
     always @(posedge clk) begin
         if (rst) begin
+            tx_left <= 0;
             ier      <= 8'h00;
             lcr      <= 8'h03; // 8N1
             mcr      <= 8'h00;
@@ -112,6 +122,11 @@ module exn_uart16550 (
             tx_data  <= 8'h00;
         end else begin
             tx_valid <= 1'b0;
+
+            if (!tx_idle) begin
+                tx_left <= tx_left - 1'b1;
+                if (tx_left == 1) thre_ip <= 1'b1;
+            end
 
             // RX FIFO management
             if (rx_clr) begin
@@ -156,7 +171,8 @@ module exn_uart16550 (
                         end else begin
                             tx_valid <= 1'b1;
                             tx_data  <= wr_byte;
-                            thre_ip  <= 1'b1;
+                            tx_left  <= TX_RELOAD;
+                            thre_ip  <= TX_CYCLES == 0;
                         end
                     end
                     3'd1: begin
@@ -164,7 +180,7 @@ module exn_uart16550 (
                             dlm <= wr_byte;
                         end else begin
                             ier <= wr_byte & 8'h0f;
-                            if (wr_byte[1] && !ier[1])
+                            if (wr_byte[1] && !ier[1] && tx_idle)
                                 thre_ip <= 1'b1;
                             else if (!wr_byte[1])
                                 thre_ip <= 1'b0;

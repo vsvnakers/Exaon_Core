@@ -8,6 +8,7 @@
 
 - `make test-soc` 验证四主设备、双目标交叉互连和 DMA。运行 `make bench-soc` 获取[并发与缓存对照](../flows/soc/README.md)。
 - [Linux 6.6 游戏演示](../sw/linux/demo/README.md)使用 RustSBI 和 Sv32 启动，游戏直接作为用户态 PID 1 运行。运行 `make linux-image` 构建内核，再用 `make play` 启动本机查看器。SoC 默认 I/D 各 8 KiB。用 `make bench-video` 对比[软件绘制和 2D 加速](../flows/video/README.md)。
+- FPGA 用户可先跑 `make test-fpga`，再按[板级接口和启动说明](../flows/fpga/README.md)连接 DDR、PCIe 桥、串口和其他外设。
 
 ## 一条指令怎样通过八级流水线
 
@@ -72,8 +73,12 @@ bash flows/compare/peers/run.sh  # 可选，自动拉取 Ibex、CV32E40P、CV32E
 
 - **只看发射宽度**时，在同一版 RTL 上用 `bash flows/compare/width.sh` 关闭副槽作对照。双发射的 CoreMark 和 Embench 同频收益约为 23.0% 和 21.3%。
 - **比较整版设计**时，旧五级单发射与八级双发射还存在前端、预测器和除法器差异。两者同频收益分别为 44.2% 和 52.6%。
-- **计入频率**时，用旧版周期数除以新版周期数，再乘以新版频率与旧版频率之比。八级版 I/D 各 4 KiB 时，时钟树综合后的估算为 203.31 MHz。正式判断还需布线和寄生参数提取。
+- **计入频率**时，用旧版周期数除以新版周期数，再乘以新版频率与旧版频率之比。P1 八级版 I/D 各 4 KiB 时，时钟树综合后的估算为 203.31 MHz。正式判断还需布线和寄生参数提取。
 - **检查瓶颈**时，`id_empty` 是译码级无指令的周期，`mem_wait` 是等待访存的周期。一次缓存缺失可能阻塞多个周期，不能把缺失次数直接加进停顿周期。[计数器实现](../flows/compare/profile.sv)给出了分类优先级。
+
+## 当前前端与 P1 的差异
+
+[前端复测](../flows/compare/FRONTEND.md)保持八级双发射，分开存放条件分支方向和间接跳转目标。I/D 各 4 KiB 时，20 个程序的误预测总数减少 10.16%，Embench 同频吞吐量提升 0.72%。
 
 ## 为什么流水线多了两级，面积反而少了一半？
 

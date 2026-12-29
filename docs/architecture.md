@@ -2,17 +2,19 @@
 
 ## 1. System & Microarchitecture Overview
 
-Exaon Core (`exn_axi4_top`) integrates a 8-stage in-order **RV32IMAC + Zicsr + Zifencei** processor (`exn_core`), a 2-level **Sv32 MMU** (`exn_mmu`), 2-way set-associative **L1 I/D caches**, a concurrent read/write **AXI4 master interface**, and optional internal Linux-capable SoC peripherals (**CLINT**, **SiFive PLIC**, **NS16550A UART**).
+Exaon Core (`exn_axi4_top`) integrates an 8-stage in-order **RV32IMAC + Zicsr + Zifencei** processor (`exn_core`), a 2-level **Sv32 MMU** (`exn_mmu`), 2-way set-associative **L1 I/D caches**, a concurrent read/write **AXI4 master interface**, and optional internal Linux-capable SoC peripherals (**CLINT**, **SiFive PLIC**, **NS16550A UART**).
 
 The optional [SystemVerilog SoC](../flows/soc/README.md) wraps this CPU in `exn_soc` with four requesters, two memory targets, a DMA engine and independent cache parameters. The wrapper defaults to 8 KiB each for instructions and data. Its CPU-local [display controller and 2D engine](../flows/video/README.md) drive the [Linux game](../sw/linux/demo/README.md). The independent GPU master can host an experimental load coalescer. The standalone CPU benchmark keeps its 4 KiB baseline.
 
 ![Exaon Core SoC & Microarchitecture](assets/exaon_soc_architecture.svg)
 
+For an independent CPU on an FPGA, see [board interfaces and boot](../flows/fpga/README.md). The [front-end comparison](../flows/compare/FRONTEND.md) uses the CPU without the board wrapper.
+
 ## 2. Pipeline Stages & Execution
 
 | Stage | Key Modules | Responsibilities |
 | :--- | :--- | :--- |
-| **IF** | `exn_ifetch`, `exn_rvc_dec`, `exn_bpu` | Fetches up to two adjacent 32-bit words within a cache line from `exn_icache` via `exn_mmu` into an 8-halfword prefetch queue, supporting 16-bit RV32C compressed instructions and word-spanning 32-bit instructions. Queries halfword-indexed `exn_bpu` (128-BTB / 128-BHT / 4-RAS) with same-cycle taken-branch fast-redirect. |
+| **IF** | `exn_ifetch`, `exn_rvc_dec`, `exn_bpu` | Fetches up to two adjacent 32-bit words within a cache line from `exn_icache` via `exn_mmu` into an 8-halfword prefetch queue, supporting 16-bit RV32C compressed instructions and word-spanning 32-bit instructions. Queries halfword-indexed `exn_bpu` (32-entry indirect BTB / 256-entry BHT / 4-RAS) with same-cycle taken-branch fast-redirect. |
 | **PD** | `exn_core` | Buffers up to two instructions, preserves fetch faults in the older slot and predecodes legality, serialization and source usage for ID. |
 | **ID** | `exn_regfile`, `exn_imm_gen` | Reads `x1..x31` (`x0` hardwired zero), resolves full EX/MEM/MR/WB operand forwarding, and interlocks on load-use, atomic RMW, or multi-cycle M-extension hazards. |
 | **EX** | `exn_decoder`, `exn_alu`, `exn_branch`, `exn_mul_pipe`, `exn_div`, `exn_csr` | Decodes RV32IMAC + system operations, executes integer ALU and branch resolution (training/correcting `exn_bpu`), runs flushable 3-stage pipelined multiply (`exn_mul_pipe`) or 16-iteration radix-4 divide (`exn_div`), and executes M/S/U CSR read-modify-write and privilege checks. |
@@ -25,7 +27,11 @@ The optional [SystemVerilog SoC](../flows/soc/README.md) wraps this CPU in `exn_
 
 A two-entry fall-through buffer absorbs decoded instructions from IF when PD stalls. Its registered occupancy controls fetch acceptance, breaking the combinational path from MEM stalls to fetch advancement. A pending fetch reserves up to four halfwords. Redirects discard older fetch responses and clear buffered wrong-path instructions. Interrupt restart uses the oldest pending PC.
 
-The BTB folds two seven-bit slices of the halfword PC with XOR. A tag mismatch uses the direct JAL target or predicts backward conditional branches taken. Direct JAL instructions keep their decoded target and train the return stack on calls without evicting BTB entries. A conditional branch allocates a two-bit counter only when the static prediction is wrong. Resident branches train on both outcomes. ID and EX forward the youngest pending call return address to the four-entry return stack lookup.
+Conditional prediction uses 256 two-bit counters, indexed by XOR of halfword PC bits 7:0 and 15:8. A five-bit partial tag filters conflicting entries. A miss predicts backward branches taken and forward branches not taken. Allocation occurs when that static direction is wrong. Conditional branches and JAL always compute the target from the instruction. Only JALR uses the separate 32-entry full-tag indirect BTB, indexed by halfword bits 4:0 XOR 11:7. Returns prefer pending ID and EX call addresses, then the four-entry return stack. EX checks both direction and target. Flushing clears both valid arrays and the stack.
+
+When a predicted redirect is accepted immediately, IF saves the aligned target and a pending word increment. The following cycle selects the appropriate sequential candidate after accounting for a one- or two-word response. This keeps the increment off the same-cycle predicted target path. A stalled redirect retries the target itself. A higher-priority redirect cancels any stale response.
+
+I-cache hits update LRU from registered response metadata on acceptance. A simultaneous miss to the same set sees the forwarded choice. A held refill does not update LRU again.
 
 The I-cache registers data from both ways and selects the matching way in the response stage. Word offsets 0, 1 and 2 return a pair. Offset 3 returns one word so no pair crosses a cache line or a translation boundary. For a four-beat fill, the first pair can restart fetch on the second or third beat. The cache continues fetching the line tail and blocks another lookup until it drains. A failed tail, matching store invalidation or flush prevents installation. A pair already delivered successfully is never replayed.
 
@@ -96,6 +102,7 @@ Default address decode in `exn_icache`, `exn_dcache`, and `exn_axi_router`:
 | `CLINT_BASE_HI` | `16'h0200` | `16'h0200` | Upper 16 bits of internal CLINT base address |
 | `MTIME_DIV` | `1` | `10` | Clock divider for CLINT `mtime` increment rate |
 | `ENABLE_PLIC` | `0` | `1` | Instantiate internal SiFive PLIC (`0x0c00_0000`) |
+| `UART_TX_CYCLES` | `0` | `0` | Minimum serializer busy time in clocks. Zero preserves the byte-stream console. The FPGA wrapper sets this to ten bit periods. |
 | `ENABLE_UART` | `0` | `1` | Instantiate internal NS16550A UART (`0x1000_0000`) |
 
 ## 6. Verification Suite & Benchmarks
@@ -134,7 +141,7 @@ See the [dual-issue comparison](../flows/compare/RESULTS.md) for matched workloa
 | `exn_core` | `rtl/core/exn_core.v` | 8-stage RV32IMAC + M/S/U pipeline and control |
 | `exn_ifetch` | `rtl/core/exn_ifetch.v` | 8-halfword instruction prefetch queue with BPU fast-redirect |
 | `exn_rvc_dec` | `rtl/core/exn_rvc_dec.v` | RV32C 16-bit compressed instruction decompressor |
-| `exn_bpu` | `rtl/core/exn_bpu.v` | Halfword-indexed branch predictor (128-BTB, 128-BHT, 4-RAS) |
+| `exn_bpu` | `rtl/core/exn_bpu.v` | Halfword-indexed branch predictor (32-entry indirect BTB, 256-entry BHT, 4-RAS) |
 | `exn_decoder` | `rtl/core/exn_decoder.v` | RV32IMAC + Zicsr + privileged instruction decoder |
 | `exn_imm_gen` | `rtl/core/exn_imm_gen.v` | Immediate sign-extension generator |
 | `exn_regfile` | `rtl/core/exn_regfile.v` | 32×32 GPR register file with four read ports and two write ports (`x0` hardwired zero) |

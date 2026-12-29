@@ -55,3 +55,14 @@ bash flows/openroad/close.sh build/video-ppa
 The CPU pair uses the same ABC strash and map script and 5 ns constraint. The `l1-sram` mode maps the two synchronous D-cache ways to four or eight byte-masked FakeRAMs and replaces the single-port I-cache data banks in a disposable RTL copy with four or eight Nangate45 256×32 FakeRAM macros. The extra depth uses a registered read selector. The optional CPU L2 is off. Tags use standard cells. Use `ic-sram` on the six-stage baseline (3a7ff42) to map only L1I, leaving its asynchronous L1D in standard cells. See [matched CPU measurements](../compare/EIGHT.md). Do not compare these areas directly with the historical all-cell results. `video` measures exn_video alone with six 1024×32 FakeRAMs, excluding the CPU MMIO adapter. Check the closed OpenROAD design area with macros included. Yosys standard-cell area alone omits the SRAMs.
 
 FakeRAM provides timing and geometry models for these experiments. A production memory compiler, routing, extracted parasitics and multi-corner timing checks are still required.
+
+### Compare timing targets from the same CTS checkpoint
+
+Use a fresh directory per repair run. The following example repeats setup and hold repair at 4.5 ns, using the original `cts.odb` and the same library and tool image. The input and output delays remain 20% of the selected clock period. Run this for each core revision and L1 size after the normal 5 ns measurement.
+
+```sh
+bash flows/openroad/retime.sh build/ram4 build/ram4-45 4.5
+bash flows/openroad/retime.sh build/ram8 build/ram8-45 4.5
+```
+
+Check final setup, hold and TNS before using the clock estimate. This is a placement-based experiment. Each repair run may resize different cells. See [the P1 comparison](../compare/FRONTEND.md).

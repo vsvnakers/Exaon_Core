@@ -3,7 +3,8 @@ module exn_axi_router #(
     parameter [15:0] CLINT_BASE_HI = 16'h0200,
     parameter        MTIME_DIV     = 1,
     parameter        ENABLE_PLIC   = 0,
-    parameter        ENABLE_UART   = 0
+    parameter        ENABLE_UART   = 0,
+    parameter        UART_TX_CYCLES = 0
 )(
     input         clk,
     input         rst,
@@ -159,7 +160,7 @@ module exn_axi_router #(
         end
 
         if (ENABLE_UART != 0) begin : gen_uart
-            exn_uart16550 u_uart (
+            exn_uart16550 #(.TX_CYCLES(UART_TX_CYCLES)) u_uart (
                 .clk      (clk),
                 .rst      (rst),
                 .arvalid  (arvalid && uart_rd),

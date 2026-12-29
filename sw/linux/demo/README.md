@@ -20,7 +20,7 @@ make play
 - `make bench-video` 用相同镜像测两种 L1 容量、两种绘制路径和两种帧率模式，校验完整像素序列。详见[结果和接口](../../../flows/video/README.md)。
 - `make play` 启动持续运行的模拟器。打开 [本机查看器](http://127.0.0.1:8765/)，按 ↑ 或 ↓ 接管飞船，收集绿色能源、避开红色陨石。R 重置，A 自动驾驶。关闭页面 10 秒后模拟器暂停，重新打开页面即可继续。终端按 Ctrl+C 结束。端口冲突时可在 `make linux-soc` 后运行 `python3 sw/linux/demo/view.py --port 8766`。
 
-本地八级 CPU、8 KiB I/D、64 KiB L2、256 KiB SLC 配置从复位到第四帧输出末拍用 81,169,354 周期。访存并发见[独立测试](../../../flows/soc/README.md)。
+本地八级 CPU、8 KiB I/D、64 KiB L2、256 KiB SLC 配置从复位到第四帧输出末拍用 80,215,172 周期。访存并发见[独立测试](../../../flows/soc/README.md)。
 
 ## 显示接口和限制
 

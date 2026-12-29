@@ -9,7 +9,8 @@ module exn_axi4_top #(
     parameter        ENABLE_PLIC         = 0,
     parameter        ENABLE_UART         = 0,
     parameter        DUAL_ISSUE          = 1,
-    parameter        L2_INDEX_BITS       = 0
+    parameter        L2_INDEX_BITS       = 0,
+    parameter        UART_TX_CYCLES = 0
 )(
     input         clk,
     input         rst_n,
@@ -114,6 +115,7 @@ module exn_axi4_top #(
         .CLINT_BASE_HI       (CLINT_BASE_HI),
         .MTIME_DIV           (MTIME_DIV),
         .ENABLE_PLIC         (ENABLE_PLIC),
+        .UART_TX_CYCLES(UART_TX_CYCLES),
         .ENABLE_UART         (ENABLE_UART)
     ) u_core (
         .clk                  (clk),
