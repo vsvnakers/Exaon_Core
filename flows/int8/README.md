@@ -5,7 +5,7 @@
 ```sh
 docker build -f flows/int8/Dockerfile -t exaon-int8:dev .
 docker run --rm --network=none exaon-int8:dev
-docker run --rm --network=none exaon-int8:dev make bench-int8
+docker run --rm --network=none exaon-int8:dev make bench-int8 bench-vector
 ```
 
 [镜像](Dockerfile)使用按摘要指定的 Ubuntu 24.04，安装 LLVM 18、LLD、Verilator、Icarus 和 Yosys，并复制源码。首次构建需要访问 Ubuntu 软件源，发行版包的补丁版本可能更新。修改源码后重新构建，软件包安装层可复用。默认命令在容器内编译并执行 `make test-int8`。容器退出后删除临时结果。全套 CoreMark、Embench 和 OpenROAD 另用原有[对比环境](../compare/README.md)与[物理流程](../openroad/README.md)。
@@ -47,13 +47,15 @@ docker run --rm --network=none exaon-int8:dev make bench-int8
 
 在 Apple Silicon 上构建镜像，以 `--network=none` 从源码运行，容器内为 Clang 18.1.3 和 Verilator 5.020。测试使用 0、1、7、42 四个总线随机种子。本机 LLVM 与容器结果一致。GCC 15.2 也通过整核测试，代码布局与周期略有差异。
 
-| 256 元素点积 | 容器内 4 次周期 | 平均周期 |
-|---|---|---:|
-| 标量四路展开 | 1118 / 1118 / 1118 / 1120 | 1118.5 |
-| RVV 宽化乘法和归约 | 2395 / 2395 / 2395 / 2395 | 2395 |
-| 自定义打包点积 | 1038 / 1038 / 1038 / 1038 | 1038 |
+| 256 元素点积 | c15a484 平均周期 | 向量 P0 平均周期 | 同频加速 |
+|---|---:|---:|---:|
+| 标量四路展开 | 1118.5 | 1118 | 1.00× |
+| RVV 宽化乘法和归约 | 2395 | 1127 | 2.13× |
+| 自定义打包点积 | 1038 | 453 | 2.29× |
 
-自定义路径的同频吞吐量比标量高 7.76%，约为标准路径的 2.31 倍。该比较在同一颗启用了全部算子的核心上进行。标准路径需要切换 SEW，并串行处理宽化与归约，当前比标量慢。结果仅代表该内核。SoC 测试空载用 31,648 周期，并发用 31,729 周期，两次均退休 23,120 条指令，点积为 0x14680。
+两版使用相同的 LLVM 镜像，SHA-256 为 `b9f82008604677da47e58e1b10f80941890081fc9e7d1f1020a076e7a3cc8c8e`。P0 每条路径的四次周期相同。自定义路径的同频吞吐量为本版标量的 2.47 倍。标准路径仍多用 9 周期，其 EX 加载占用保持 320 拍，算术占用从 727 降到 726 拍。主要节省来自取消向量指令之间的排空。参见[字节访存与分组旁路对照](../../docs/vector.md)。
+
+SoC 整个测试程序空载用 26,081 周期，并发用 26,166 周期，两次均退休 23,120 条指令，点积为 0x14680。这里包含预热、标量和正确性校验，不能将内核加速比外推到模型推理。
 
 ### 共享缓存
 
@@ -66,24 +68,24 @@ docker run --rm --network=none exaon-int8:dev make bench-int8
 
 ### 独立 CPU 面积与时序
 
-同一 [OpenROAD 流程](../openroad/README.md)重跑首版向量核与新版，采用 Nangate45 典型角和 256×32 FakeRAM，I/D 各 4 KiB，关闭 L2 与 Zba/Zbb。面积包含 L1 宏，不包含 SoC、共享 L3 或其他设备。
+同一 [OpenROAD 流程](../openroad/README.md)对照不同版本，采用 Nangate45 典型角和 256×32 FakeRAM，I/D 各 4 KiB，关闭 L2 与 Zba/Zbb。面积包含 L1 宏，不包含 SoC、共享 L3 或其他设备。
 
 | 版本 | 5 ns 修复前建立余量 | 修复后面积 µm² | 建立 / 保持余量 ns | 估算 MHz |
 |---|---:|---:|---:|---:|
 | e057a21 向量版 | −2.1664 ns | 430,774 | +0.0546 / +0.0875 | 202.21 |
-| 新版向量加自定义点积 | −2.4260 ns | 470,339 | +0.0475 / +0.0873 | 201.92 |
+| c15a484 向量加自定义点积 | −2.4260 ns | 470,339 | +0.0475 / +0.0873 | 201.92 |
 
-修复后两版建立时间总负余量为零，均通过 200 MHz。面积增加 9.18%，估算频率下降 0.14%。新版修复后最慢路径从 L1D 的 SRAM 读口到 `u_core.spill0[0]`。使用布局寄生估计，未做布线和多角签核。下一步优先评估连续向量访存合并、向量指令之间的流水线排空开销及共享访存握手路径。
+上述两行是向量 P0 之前的历史数据。频率使用布局寄生估计，未做布线和多角签核。以下命令比较 c15a484 和向量 P0，两个版本均启用自定义点积。
 
 ```sh
 set -e
 mkdir -p build/measure-int8/base
-git archive e057a21 rtl | tar -x -C build/measure-int8/base
-for dot in 0 1; do
+git archive c15a484 rtl | tar -x -C build/measure-int8/base
+for version in base p0; do
     src="$PWD/rtl"
-    if [ "$dot" = 0 ]; then src="$PWD/build/measure-int8/base/rtl"; fi
-    dir="$PWD/build/measure-int8/ppa-$dot"
-    VECTOR=1 DP4A="$dot" RTL_DIR="$src" L1_BITS=7 PPA_DIR="$dir" bash flows/openroad/measure.sh l1-sram
+    if [ "$version" = base ]; then src="$PWD/build/measure-int8/base/rtl"; fi
+    dir="$PWD/build/measure-int8/ppa-$version"
+    VECTOR=1 DP4A=1 RTL_DIR="$src" L1_BITS=7 PPA_DIR="$dir" bash flows/openroad/measure.sh l1-sram
     bash flows/openroad/close.sh "$dir"
 done
 ```

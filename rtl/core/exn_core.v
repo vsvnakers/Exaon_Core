@@ -291,18 +291,18 @@ module exn_core #(
                 rs1 = 1;
                 rs2 = inst[31:25] == 7'h40 && inst[14:12] == 7;
             end
-            serial = vector_opcode(op) || op == 7'h73 || op == 7'h0f;
+            serial = op == 7'h73 || op == 7'h0f;
             predecode = {legal_encoding(inst), serial, rs1, rs2};
         end
     endfunction
     wire [3:0] pd_info = predecode(pd_inst);
     wire [3:0] pd2_info = predecode(pd2_inst);
     reg id_serial, id_uses_rs1, id_uses_rs2, id2_serial, use3, use4;
-    // Vector operations drain older scalar instructions and hold EX. No
-    // scalar request can share the LSU until the last response is consumed.
+    // Vector memory holds EX and waits for the older MEM request. The
+    // non-faulting ALU can release EX before its final group writes back.
     wire ex_vec = vector_opcode(ex_inst[6:0]);
     wire v_cfg = ex_vec && ex_inst[14:12] == 7;
-    wire ex_serial   = ex_vec || (ex_inst[6:0] == 7'h73) || (ex_inst[6:0] == 7'h0f);
+    wire ex_serial   = (ex_inst[6:0] == 7'h73) || (ex_inst[6:0] == 7'h0f);
     wire serial_busy = (ex_valid && ex_serial) || (mem_valid && mem_serial_q) ||
                        (mr_valid && mr_serial_q) || (wb_valid && wb_serial_q) || (commit_valid && commit_serial);
 
@@ -354,7 +354,12 @@ module exn_core #(
                                             (mem_phase == MEM_AMO_WR_WAIT));
     wire mem_page_fault     = mem_valid && mmu_lsu_pf;
     wire [31:0] mem_pf_cause = (mem_write || mem_amo_active) ? 32'd15 : 32'd13;
-    wire mem_trap_take      = mem_page_fault && !mr_valid && !wb_valid && !commit_valid && !fetch_pending;
+`ifdef EXN_VECTOR
+    wire v_busy;
+`else
+    wire v_busy = 0;
+`endif
+    wire mem_trap_take      = !v_busy && mem_page_fault && !mr_valid && !wb_valid && !commit_valid && !fetch_pending;
 
     wire mem_transfer       = mem_valid && !mem_page_fault &&
                               ((mem_phase == MEM_DONE) || mem_sc_fail_now ||
@@ -449,7 +454,7 @@ module exn_core #(
                                   ex_illegal    ? ex_raw_inst :
                                   ex_bad_data   ? ex_alu : 32'b0;
 
-    wire ex_trap_take = ex_valid && ex_exception && !mem_valid && !mr_valid && !wb_valid && !commit_valid && !fetch_pending;
+    wire ex_trap_take = !v_busy && ex_valid && ex_exception && !mem_valid && !mr_valid && !wb_valid && !commit_valid && !fetch_pending;
     wire any_exc_take = mem_trap_take || ex_trap_take;
     wire [31:0] eff_exc_cause = mem_trap_take ? mem_pf_cause : exception_cause;
     wire [31:0] eff_exc_tval  = mem_trap_take ? mem_addr     : exception_tval;
@@ -458,7 +463,7 @@ module exn_core #(
     wire fence_flush  = ex_transfer && (ex_inst[6:0] == 7'h0f) && (ex_inst[14:12] == 3'b001);
     wire tlb_flush    = ex_transfer && (ex_sfence_vma ||
                          (ex_csr && csr_write_intent && (ex_inst[31:20] == 12'h180)));
-    assign irq_take   = irq_pending && !fetch_pending && !id_valid &&
+    assign irq_take   = !v_busy && irq_pending && !fetch_pending && !id_valid &&
                         !ex_valid && !mem_valid && !mr_valid && !wb_valid && !commit_valid;
 
     // Stage-indexed scoreboard. The pipeline registers hold the tags, so a
@@ -466,12 +471,12 @@ module exn_core #(
     // even when unavailable. Within a pair, RAW and WAW both block pairing.
     localparam [2:0] SRC_RF = 0, SRC_EX = 1, SRC_MEM = 2, SRC_MR = 3,
                      SRC_LATE = 4, SRC_WAIT = 5, SRC_EX2 = 6, SRC_MEM2 = 7;
-    wire ex_bypass = !ex_exception && !ex_read && !ex_amo && !ex_mul && ex_ready_value;
+    wire ex_bypass = !v_cfg && !ex_exception && !ex_read && !ex_amo && !ex_mul && ex_ready_value;
     // A late producer must be guaranteed to own MR on the next edge.
     wire [2:0] mem_source = !mem_transfer ? SRC_WAIT :
                             (mem_mul || mem_phase != MEM_DONE) ? SRC_LATE : SRC_MEM;
 
-    wire [4:0] ex_tag  = ex_valid  && ex_regwrite  ? ex_rd  : 5'd0;
+    wire [4:0] ex_tag  = ex_valid && (ex_regwrite || v_cfg) ? ex_rd  : 5'd0;
     wire [4:0] mem_tag = mem_valid && mem_regwrite ? mem_rd : 5'd0;
     wire [4:0] wb_tag = wb_valid && wb_regwrite ? wb_rd : 0;
     wire [4:0] wb2_tag = wb2_valid ? wb2_rd : 0;
@@ -515,7 +520,7 @@ module exn_core #(
     wire data_stall = (src1 == SRC_WAIT) || (src2 == SRC_WAIT);
     wire id_advance    = id_valid && (!ex_valid || ex_transfer) &&
                          !data_stall && !serial_busy && !redirect &&
-                         (!id_serial || (!ex_valid && !mem_valid && !mr_valid && !wb_valid && !commit_valid));
+                         (!id_serial || (!v_busy && !ex_valid && !mem_valid && !mr_valid && !wb_valid && !commit_valid));
     // A predicted fall-through branch may lead a simple ALU operation.
     // Resolve at most one branch per pair, and annul its tail on a redirect.
     wire leading_branch = op1 == 7'h63;
@@ -1125,11 +1130,12 @@ module exn_core #(
 
 `ifdef EXN_VECTOR
     exn_vector u_vector (
-        .clk(clk), .rst(rst), .valid(ex_valid && ex_vec && ex_fault == 0 && !ex_rvc_illegal),
+        .clk(clk), .rst(rst), .valid(mem_ready && ex_valid && ex_vec && ex_fault == 0 && !ex_rvc_illegal),
         .finish(ex_transfer || ex_trap_take), .enabled(v_enabled),
         .inst(ex_inst), .rs1(ex_rs1), .rs2(ex_rs2),
         .vxrm(v_round), .saturated(v_sat),
         .vstart(v_start), .vl(v_vl), .vtype(v_type), .legal(v_legal),
+        .busy(v_busy), .pack_ok(dc_pa[31:28] == 4'h8),
         .done(v_done), .fault(v_fault), .index(v_index),
         .req(v_req), .waiting(v_wait), .store(v_store),
         .addr(v_addr), .wdata(v_wdata), .wstrb(v_strb), .size(v_size),
@@ -1256,7 +1262,7 @@ module exn_core #(
         .lsu_req_valid  (v_req || mem_dcache_req),
         .lsu_req_ready  (lsu_req_ready),
         .lsu_write      (v_req ? v_store : mem_dcache_write),
-        .lsu_is_amo     (mem_amo_active),
+        .lsu_is_amo     (mem_valid && mem_amo_active),
         .lsu_busy_mem   (v_wait || mem_busy_dcache),
         .lsu_va         (v_req ? v_addr : mem_addr),
         .lsu_size       (v_req ? v_size : access_size),

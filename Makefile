@@ -251,6 +251,10 @@ test-vector: test-vector-unit
 		VERILATOR=$(VERILATOR) VECTOR=1 ISA_ARCH=rv32imac_zicsr_zve32x_zvl128b \
 		ASM_PROGS="test_vector test_vector_fault" C_PROGS=test_vector_c \
 		SEEDS="$(SEEDS)" SIM_ARGS=+DIFFTEST=0
+	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/vector" sim-core \
+		VERILATOR=$(VERILATOR) VECTOR=1 ISA_ARCH=rv32imac_zicsr_zve32x_zvl128b \
+		ASM_PROGS=test_vector_chain C_PROGS= \
+		SEEDS="$(SEEDS)" SIM_ARGS="+DIFFTEST=0 +CHECK_CHAIN"
 
 .PHONY: test-vector-unit
 test-vector-unit:
@@ -264,7 +268,7 @@ test-vector-unit:
 bench-vector:
 	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/vector" sim-core \
 		VERILATOR=$(VERILATOR) VECTOR=1 ISA_ARCH=rv32imac_zicsr_zve32x_zvl128b \
-		ASM_PROGS=bench_vector C_PROGS= SEEDS="$(SEEDS)" DCACHE_INDEX_BITS=7 \
+		ASM_PROGS="bench_vector bench_vector_bytes" C_PROGS= SEEDS="$(SEEDS)" DCACHE_INDEX_BITS=7 \
 		SIM_ARGS="+DIFFTEST=0 +VECTOR_BENCH"
 
 .PHONY: test-l3

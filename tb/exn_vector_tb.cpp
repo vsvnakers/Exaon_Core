@@ -9,7 +9,8 @@
 using Vec = std::array<uint32_t, 4>;
 static std::mt19937 rng(0xeca032);
 static Vexn_vector dut;
-static unsigned cases;
+static unsigned cases, requests;
+static bool ram;
 
 static void check(bool ok) {
     if (!ok) {
@@ -26,9 +27,12 @@ static void tick() {
 }
 static bool run(uint32_t insn, uint32_t rs = 0, unsigned start = 0,
                 Vec *mem = nullptr, int error_at = -1, int expected_fault = 0) {
+    for (int t = 0; dut.busy; ++t) { check(t < 4); tick(); }
     dut.inst = insn;
     dut.rs1 = rs;
     dut.vstart = start;
+    requests = 0;
+    dut.pack_ok = ram;
     dut.valid = 1;
     dut.eval();
     check(dut.legal);
@@ -39,13 +43,17 @@ static bool run(uint32_t insn, uint32_t rs = 0, unsigned start = 0,
     unsigned offset = 0;
     for (unsigned t = 0; !dut.done; ++t) {
         check(t < 512);
+        // The translated address may change after acceptance.
+        dut.pack_ok = ram && !dut.waiting;
         dut.ready = rng() % 3 != 0;
         dut.eval();
         if (dut.req) {
             check(mem && delay < 0 && dut.addr < 16);
             check((dut.addr & ((1u << dut.size)-1)) == 0);
-            check(dut.addr == (unsigned(dut.index) << dut.size));
+            check(dut.addr == (unsigned(dut.index) << ((dut.vtype >> 3) & 3)));
+            if (!ram) check(dut.size == ((dut.vtype >> 3) & 3));
             if (dut.ready) {
+                ++requests;
                 delay = rng() % 4;
                 offset = dut.addr / 4;
                 if (dut.store && dut.index != error_at) {
@@ -309,7 +317,7 @@ int main() {
                 transfer(got,vd,true);
                 if (got != expected) dut.inst = op;
                 check(got == expected);
-                ++cases;
+                ram = ++cases & 1;
             }
         }
         Vec src{0xf145789a,0x80241020,0x45720304,0x1203080c}, dst{}, pattern{0x5555,0,0,0};
@@ -333,6 +341,38 @@ int main() {
             run(0x87 | field,1);
             run(0xa7 | field,1);
         }
+        // Check fallback, packed bus faults and restart at the first
+        // element of the failed word. Never reissue the completed prefix.
+        ram = false;
+        transfer(src,1,false);
+        check(requests == count);
+        ram = true;
+        transfer(dst,1,true);
+        check(requests == 4 && dst == src);
+        Vec partial{};
+        transfer(partial,1,false);
+        unsigned word = 4 >> sew;
+        transfer(src,1,false,false,word);
+        check(requests == 2);
+        transfer(partial,1,true);
+        check(partial[0] == src[0] && !partial[1] && !partial[2] && !partial[3]);
+        transfer(src,1,false,false,-1,word);
+        check(requests == 3);
+        partial.fill(0);
+        transfer(partial,1,true,false,word);
+        check(requests == 2 && partial[0] == src[0] && !partial[1]);
+        transfer(partial,1,true,false,-1,word);
+        check(requests == 3 && partial == src);
+        if (sew < 2) {
+            transfer(pattern,0,false);
+            transfer(partial,1,true,true);
+            check(requests == count/2);
+            config(sew,count-1);
+            transfer(src,1,false);
+            check(requests == 3+word-1);
+            config(sew,count);
+        }
+        ram = false;
         Vec zero{};
         transfer(zero,1,false);
         dst.fill(0);

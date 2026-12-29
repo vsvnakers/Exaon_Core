@@ -238,6 +238,36 @@ module exn_core_tb #(
 
     // A product and its original instruction must reach MR together.
 `ifdef EXN_VECTOR
+    integer overlap, chained_store, chained_reduce, merged_stores, blocked_cycles;
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            overlap <= 0;
+            chained_store <= 0;
+            chained_reduce <= 0;
+            merged_stores <= 0;
+            blocked_cycles <= 0;
+        end else begin
+            if (dut.u_core.v_busy && dut.u_core.ex_transfer && !dut.u_core.ex_vec)
+                overlap <= overlap + 1;
+            if (dut.u_core.u_vector.accepted && dut.u_core.v_store) begin
+                if (dut.u_core.u_vector.chain_store) chained_store <= chained_store + 1;
+                if (dut.u_core.u_vector.merged) merged_stores <= merged_stores + 1;
+            end
+            if (dut.u_core.u_vector.state == 1 && dut.u_core.u_vector.chain_reduce &&
+                dut.u_core.u_vector.prefix_ready) chained_reduce <= chained_reduce + 1;
+            if (dut.u_core.u_vector.valid && dut.u_core.u_vector.state == 0 &&
+                dut.u_core.u_vector.blocked) blocked_cycles <= blocked_cycles + 1;
+            if (dut.u_core.v_busy && (dut.u_core.any_exc_take || dut.u_core.irq_take))
+                $fatal(1, "trap with pending vector result");
+            if (retire_ebreak && $test$plusargs("CHECK_CHAIN")) begin
+                $display("overlap=%0d store_chain=%0d reduce_chain=%0d merged_stores=%0d blocked=%0d",
+                         overlap, chained_store, chained_reduce, merged_stores, blocked_cycles);
+                if (overlap == 0 || chained_store == 0 || chained_reduce == 0 ||
+                    merged_stores != 20 || blocked_cycles == 0)
+                    $fatal(1, "missing vector overlap or unexpected store count");
+            end
+        end
+    end
     // bench_vector.S brackets each warmed kernel with reads of cycle.
     logic [31:0] kernel_start;
     logic measure_vector;

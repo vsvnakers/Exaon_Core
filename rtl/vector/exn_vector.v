@@ -10,6 +10,8 @@ module exn_vector (
     output reg [4:0] vl,
     output [31:0] vtype,
     output legal, done,
+    output reg busy,
+    input pack_ok,
     output reg [3:0] fault,
     output [3:0] index,
     output req, waiting, store,
@@ -128,21 +130,41 @@ module exn_vector (
     wire [127:0] a = vr[vs2], b = vr[vs1], old = vr[vd];
     wire [31:0] scalar = vi ? {{27{vs1[4]}},vs1} : rs1;
     wire [31:0] width_mask = sew == 0 ? 255 : sew == 1 ? 65535 : 32'hffffffff;
+    // One non-trapping producer. Snapshot both operands, accumulator and
+    // predicate so younger scalar instructions can reuse EX immediately.
+    reg [127:0] p_a, p_b, p_old;
+    reg [31:0] p_scalar;
+    reg [15:0] p_mask;
+    reg [5:0] p_fn;
+    reg [4:0] p_vd;
+    reg [3:0] p_pos;
+    reg p_vm, p_use_scalar, p_mul, p_cmp;
+`ifdef EXN_DP4A
+    reg p_dot;
+`endif
+    wire fast = alu_ok || dot;
+    // Only stores and reductions may follow a live producer. A reduction
+    // needs its seed immediately and must not compete for the write port.
+    wire blocked = busy && (p_cmp || (!vm && p_vd == 0) ||
+                   !(store || (reduce && p_vd != vs1 && p_vd != vd)));
+    wire chain_reduce = busy && reduce && p_vd == vs2;
+    wire chain_store = busy && store && p_vd == vd;
+    wire [127:0] store_data = chain_store ? p_old : old;
     wire [31:0] lane_data [0:3];
     genvar lane;
 `ifdef EXN_DP4A
     genvar j;
 `endif
     generate for (lane=0;lane<4;lane=lane+1) begin : lanes
-        wire [3:0] n = pos + lane[3:0];
-        wire [31:0] x = element(a,n,sew);
-        wire [31:0] y = form[2] || vi ? scalar & width_mask : element(b,n,sew);
+        wire [3:0] n = p_pos + lane[3:0];
+        wire [31:0] x = element(p_a,n,sew);
+        wire [31:0] y = p_use_scalar ? p_scalar & width_mask : element(p_b,n,sew);
         wire signed [31:0] sx = extend_signed(x,sew);
         wire signed [31:0] sy = extend_signed(y,sew);
         wire [4:0] sh = y[4:0] & (sew == 0 ? 5'd7 : sew == 1 ? 5'd15 : 5'd31);
         reg [31:0] z;
         always @* begin
-            case (fn)
+            case (p_fn)
                 6'h00: z = x + y;
                 6'h02: z = x - y;
                 6'h03: z = y - x;
@@ -153,7 +175,7 @@ module exn_vector (
                 6'h09: z = x & y;
                 6'h0a: z = x | y;
                 6'h0b: z = x ^ y;
-                6'h17: z = vm || mask[n] ? y : x;
+                6'h17: z = p_vm || p_mask[n] ? y : x;
                 6'h18: z = {31'b0,x == y};
                 6'h19: z = {31'b0,x != y};
                 6'h1a: z = {31'b0,x < y};
@@ -164,7 +186,7 @@ module exn_vector (
                 6'h1f: z = {31'b0,sx > sy};
                 6'h28: z = x >> sh;
                 6'h29: z = sx >>> sh;
-                default: z = mul ? x*y + (fn == 6'h2d ? element(old,n,sew) : 0) : x << sh;
+                default: z = p_mul ? x*y + (p_fn == 6'h2d ? element(p_old,n,sew) : 0) : x << sh;
             endcase
         end
 `ifdef EXN_DP4A
@@ -172,10 +194,10 @@ module exn_vector (
         for (j=0;j<4;j=j+1) begin : bytes
             assign product[j] = $signed(x[j*8+:8]) * $signed(y[j*8+:8]);
         end
-        wire [31:0] dot_value = element(old,n,sew) +
+        wire [31:0] dot_value = element(p_old,n,sew) +
             {{16{product[0][15]}},product[0]} + {{16{product[1][15]}},product[1]} +
             {{16{product[2][15]}},product[2]} + {{16{product[3][15]}},product[3]};
-        assign lane_data[lane] = dot ? dot_value : z;
+        assign lane_data[lane] = p_dot ? dot_value : z;
 `else
         assign lane_data[lane] = z;
 `endif
@@ -200,7 +222,7 @@ module exn_vector (
     wire [127:0] extra = vr[{narrow ? vs2[4:1] : vd[4:1],1'b1}];
     wire [1:0] src_width = narrow ? sew+1'b1 : ext ? (vs1[1] ? sew-1'b1 : 0) : sew;
     wire [1:0] dst_width = (widen || wide_sum) ? sew+1'b1 : sew;
-    wire [31:0] x0 = element(narrow && upper ? extra : a,pos,src_width);
+    wire [31:0] x0 = element(narrow && upper ? extra : chain_reduce ? p_old : a,pos,src_width);
     wire [31:0] y0 = form[2] || vi ? scalar & width_mask : element(b,pos,sew);
     wire signed [31:0] xs = extend_signed(x0,src_width);
     wire signed [31:0] ys = extend_signed(y0,sew);
@@ -251,40 +273,79 @@ module exn_vector (
     wire [31:0] special_value = widen ? wide_result :
         ext ? (vs1[0] ? xs : x0) : fixed_result;
 
-    // The address and store payload remain stable until an element completes.
-    assign size = {1'b0,sew};
+    // Merge only fully active, naturally aligned RAM words. Keep the
+    // accepted width across translation changes while waiting for data.
     assign addr = rs1 + ({28'b0,pos} << sew);
     wire misaligned = (sew == 1 && addr[0]) || (sew == 2 && |addr[1:0]);
-    assign wstrb = (sew == 0 ? 4'h1 : sew == 1 ? 4'h3 : 4'hf) << addr[1:0];
-    assign wdata = element(old,pos,sew) << {addr[1:0],3'b0};
+    wire [4:0] group_size = 5'd4 >> sew;
+    wire [4:0] group_end = {1'b0,pos} + group_size;
+    wire [1:0] word_index = sew == 0 ? pos[3:2] : pos[2:1];
+    wire full_group = sew == 0 ? (pos[1:0] == 0 && (vm || &mask[pos[3:2]*4+:4])) :
+                      sew == 1 && !pos[0] && (vm || &mask[pos[3:1]*2+:2]);
+    reg merged_q;
+    wire merged = waiting ? merged_q :
+                  pack_ok && addr[1:0] == 0 && group_end <= vl && full_group;
+    assign size = merged ? 3'd2 : {1'b0,sew};
+    assign wstrb = merged ? 4'hf :
+                   (sew == 0 ? 4'h1 : sew == 1 ? 4'h3 : 4'hf) << addr[1:0];
+    assign wdata = merged ? store_data[word_index*32+:32] :
+                   element(store_data,pos,sew) << {addr[1:0],3'b0};
     wire [31:0] loaded = rdata >> {addr[1:0],3'b0};
     wire active = vm || mask[pos];
-    assign req = state == RUN && mem && active && !misaligned;
+    wire prefix_ready = chain_store ? group_end <= {1'b0,p_pos} :
+                        !chain_reduce || pos < p_pos;
+    assign req = state == RUN && mem && active && !misaligned && prefix_ready;
     wire accepted = req && ready;
     wire returned = (accepted || waiting) && response;
-    wire [4:0] next = {1'b0,pos} + ((mem || special) ? 5'd1 : 5'd4);
+    wire [4:0] next = mem && active && merged ? group_end : {1'b0,pos} + 5'd1;
 
-    // Accumulate before writeback so destination/source aliases are safe.
-    reg [127:0] updated, updated_high;
+    reg [127:0] p_updated;
     integer i;
     reg [3:0] idx;
-    reg [31:0] value;
+    always @* begin
+        p_updated = p_old;
+        for (i=0;i<4;i=i+1) begin
+            idx = p_pos + i[3:0];
+            if ({1'b0,p_pos}+i[4:0] < vl && (p_vm || p_mask[idx] || p_fn == 6'h17)) begin
+                if (p_cmp) p_updated[{3'b0,idx}] = lane_data[i][0];
+                else p_updated = put(p_updated,idx,sew,lane_data[i]);
+            end
+        end
+    end
+
+    wire p_last = {1'b0,p_pos} + 5'd4 >= vl;
+    always @(posedge clk) begin
+        if (rst) busy <= 0;
+        else if (busy) begin
+            p_old <= p_updated;
+            p_pos <= p_pos + 4'd4;
+            busy <= !p_last;
+        end else if (state == IDLE && valid && legal && fast && {1'b0,vstart} < vl) begin
+            busy <= 1;
+            p_pos <= vstart;
+            p_vd <= vd;
+            p_a <= a;
+            p_b <= b;
+            p_old <= old;
+            p_fn <= fn;
+            p_vm <= vm;
+            p_mask <= mask;
+            p_mul <= mul;
+            p_cmp <= cmp;
+            p_use_scalar <= form[2] || vi;
+            p_scalar <= scalar;
+`ifdef EXN_DP4A
+            p_dot <= dot;
+`endif
+        end
+    end
+
+    reg [127:0] updated, updated_high;
     always @* begin
         updated = result;
         updated_high = high;
-        for (i=0;i<4;i=i+1) begin
-            idx = pos + i[3:0];
-            value = mem ? loaded : lane_data[i];
-            if ({1'b0,pos}+i[4:0] < vl && (mem ? (i == 0 && active) :
-                (vm || mask[idx] || fn == 6'h17))) begin
-                if (!mem && cmp) updated[{3'b0,idx}] = value[0];
-                else case (sew)
-                    0: updated[idx*8+:8] = value[7:0];
-                    1: updated[idx[2:0]*16+:16] = value[15:0];
-                    default: updated[idx[1:0]*32+:32] = value;
-                endcase
-            end
-        end
+        if (mem && active)
+            updated = merged ? put(result,{2'b0,word_index},2,rdata) : put(result,pos,sew,loaded);
         if (special) begin
             updated = result;
             if (reduce) updated = put(result,0,dst_width,active ? folded : seed);
@@ -296,6 +357,8 @@ module exn_vector (
     end
 
     always @(posedge clk) begin
+        if (busy && p_last) vr[p_vd] <= p_updated;
+        if (accepted) merged_q <= merged;
         if (rst) begin
             state <= IDLE;
             vl <= 0;
@@ -309,7 +372,7 @@ module exn_vector (
             fault <= 0;
             saturated <= 0;
         end else case (state)
-            IDLE: if (valid && legal) begin
+            IDLE: if (valid && legal && !blocked) begin
                 pos <= vstart;
                 result <= old;
                 high <= extra;
@@ -318,7 +381,7 @@ module exn_vector (
                     vtype_lo <= bad_type ? 0 : requested[7:0];
                     vl <= bad_type ? 0 : avl < {27'b0,max_vl} ? avl[4:0] : max_vl;
                     state <= DONE;
-                end else state <= {1'b0,vstart} >= vl ? DONE : RUN;
+                end else state <= fast || {1'b0,vstart} >= vl ? DONE : RUN;
             end
             RUN, WAIT_RESP: begin
                 if (mem && active && (misaligned || (req && page_fault) || (returned && |error))) begin
@@ -326,7 +389,7 @@ module exn_vector (
                              page_fault ? (store ? 15 : 13) : (store ? 7 : 5);
                     if (!store) vr[vd] <= result;
                     state <= DONE;
-                end else if (!mem || !active || returned) begin
+                end else if (prefix_ready && (!mem || !active || returned)) begin
                     result <= updated;
                     high <= updated_high;
                     if (active && saturate) saturated <= 1;

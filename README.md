@@ -14,7 +14,7 @@ The eight-stage core can retire two instructions in order. The older slot handle
 
 ![Exaon Core SoC & Microarchitecture](docs/assets/exaon_soc_architecture.svg)
 
-The optional [RV32 vector prototype](docs/vector.md) implements a subset of integer vector instructions with four lanes and 128-bit registers. It defaults off and does not advertise V or Zve32x. Run `make docker-int8` to reproduce [integer inference kernels and two-way L3 tests](flows/int8/README.md) in a standalone Ubuntu + LLVM 18 image.
+The optional [RV32 vector prototype](docs/vector.md) implements a subset of integer vector instructions with four lanes, 128-bit registers, a one-entry scoreboard and word merging for contiguous loads and stores. It defaults off and does not advertise V or Zve32x. Run `make docker-int8` to reproduce [integer inference kernels and two-way L3 tests](flows/int8/README.md) in a standalone Ubuntu + LLVM 18 image.
 
 ## FPGA integration
 

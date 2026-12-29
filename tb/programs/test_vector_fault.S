@@ -20,6 +20,8 @@ _start:
     ori t0, t0, 0xc7
     sw t0, 0(s1)
     la s2, page1
+    li s4, 2
+init_pages:
     li t0, 11
     sw t0, -8(s2)
     li t0, 22
@@ -40,15 +42,28 @@ _start:
     li s3, 0
     mret
 supervisor:
-    vsetivli t0, 4, e32, m1, tu, mu
     li a1, 0x40000ff8
+    li t0, 8
+    beq s4, t0, bytes
+    vsetivli t0, 4, e32, m1, tu, mu
     vle32.v v1, (a1)
+    j loaded
+bytes:
+    vsetivli t0, 16, e8, m1, tu, mu
+    vle8.v v1, (a1)
+loaded:
     li t0, 1
     bne s3, t0, fail
     csrr t0, vstart
     bnez t0, fail
     # Second page is now read-only. Store must restart at the same index.
+    li t0, 8
+    beq s4, t0, store_bytes
     vse32.v v1, (a1)
+    j stored
+store_bytes:
+    vse8.v v1, (a1)
+stored:
     li t0, 2
     bne s3, t0, fail
     lw t0, -8(s2)
@@ -62,17 +77,46 @@ supervisor:
     bne t0, t1, fail
     csrr t0, vstart
     bnez t0, fail
+    li t0, 8
+    beq s4, t0, passed
+    # Repeat with word merging. Two completed words now mean vstart=8.
+    ecall
+passed:
+    # Unmapped third page. The younger vector add must not run before
+    # the older scalar fault. Skip both instructions in the handler.
+    li a2, 0x40002000
+    vmv.v.i v2, 3
+    .option push
+    .option norvc
+    .balign 8
+    lw t3, 0(a2)
+    vadd.vi v2, v2, 1
+    .option pop
+    li t0, 3
+    bne s3, t0, fail
+    vse8.v v2, (a1)
+    lw t0, 0(a1)
+    li t1, 0x03030303
+    bne t0, t1, fail
     li a0, 0
 fail:
     ebreak
     .balign 4
 trap:
+    csrr t0, mcause
+    li t1, 9
+    bne t0, t1, page_fault
+    sw zero, 4(s1)
+    li s4, 8
+    j init_pages
+page_fault:
     csrr t0, mtval
+    li t1, 0x40002000
+    beq t0, t1, scalar_fault
     li t1, 0x40001000
     bne t0, t1, fail
     csrr t0, vstart
-    li t1, 2
-    bne t0, t1, fail
+    bne t0, s4, fail
     csrr t0, mcause
     srli t2, s2, 2
     bnez s3, store_trap
@@ -99,6 +143,15 @@ store_trap:
 resume:
     sw t2, 4(s1)
     sfence.vma
+    addi s3, s3, 1
+    mret
+scalar_fault:
+    csrr t0, mcause
+    li t1, 13
+    bne t0, t1, fail
+    csrr t0, mepc
+    addi t0, t0, 8
+    csrw mepc, t0
     addi s3, s3, 1
     mret
     .bss
