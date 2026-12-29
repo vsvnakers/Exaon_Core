@@ -74,14 +74,14 @@ _start:
     bnez t0, fail
     li t1, 1
     vle32.v v2, (t1)  # zero VL ignores misalignment
-    vsetivli t0, 4, e32, m2, tu, mu
+    vsetivli t0, 4, e64, m1, tu, mu
     bnez t0, fail
     csrr t0, vtype
     li t1, 0x80000000
     bne t0, t1, fail
     vadd.vv v1, v1, v1
     vsetivli t0, 4, e32, m1, tu, mu
-    vdiv.vv v2, v1, v1               # unsupported operation
+    .word 0xfe108157                  # reserved OPIVV
     li t0, 3
     bne s0, t0, fail
     li a0, 0

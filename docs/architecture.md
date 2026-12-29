@@ -10,7 +10,7 @@ The optional [SystemVerilog SoC](../flows/soc/README.md) wraps this CPU in `exn_
 
 For an independent CPU on an FPGA, see [board interfaces and boot](../flows/fpga/README.md). The [front-end comparison](../flows/compare/HYBRID.md) uses the CPU without the board wrapper.
 
-The optional [integer vector experiment](vector.md) adds four lanes and a 32 × 128-bit register file. A one-entry scoreboard lets same-width integer arithmetic release EX while the vector unit finishes up to four groups. Stores and reductions may consume completed groups early. Vector memory holds EX, shares the scalar MMU and L1D, and merges fully active aligned RAM accesses into 32-bit words. The default build keeps the scalar ISA. See [integer kernels](../flows/int8/README.md) for widening, reductions, fixed-point rounding and the optional CUSTOM-0 dot product. Set `SLC_TWO_WAY=1` on `exn_soc` for a second shared L3 way. With `SLC_BITS=14` this gives 512 KiB total.
+The optional [integer vector experiment](vector.md) adds four lanes and a 32 × 128-bit register file. A one-entry scoreboard lets same-width integer arithmetic release EX while the vector unit finishes up to four groups. Stores and reductions may consume completed groups early. Vector memory holds EX, shares the scalar MMU and L1D, and merges fully active aligned RAM accesses into 32-bit words. The default build keeps the scalar ISA. See [vector validation](../flows/zve/README.md) for QEMU and ACT4. See [integer kernels](../flows/int8/README.md) for widening, reductions, fixed-point rounding and the optional CUSTOM-0 dot product. Set `SLC_TWO_WAY=1` on `exn_soc` for a second shared L3 way. With `SLC_BITS=14` this gives 512 KiB total.
 
 ## 2. Pipeline Stages & Execution
 

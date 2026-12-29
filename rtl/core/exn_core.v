@@ -289,7 +289,8 @@ module exn_core #(
                   (op == 7'h2f && inst[31:27] != 5'b00010);
             if (vector_opcode(op)) begin
                 rs1 = 1;
-                rs2 = inst[31:25] == 7'h40 && inst[14:12] == 7;
+                rs2 = (op == 7'h57 && inst[31:25] == 7'h40 && inst[14:12] == 7) ||
+                      ((op == 7'h07 || op == 7'h27) && inst[27:26] == 2);
             end
             serial = op == 7'h73 || op == 7'h0f;
             predecode = {legal_encoding(inst), serial, rs1, rs2};
@@ -301,7 +302,9 @@ module exn_core #(
     // Vector memory holds EX and waits for the older MEM request. The
     // non-faulting ALU can release EX before its final group writes back.
     wire ex_vec = vector_opcode(ex_inst[6:0]);
-    wire v_cfg = ex_vec && ex_inst[14:12] == 7;
+    wire v_cfg = ex_vec && ex_inst[6:0] == 7'h57 && ex_inst[14:12] == 7;
+    wire v_scalar = v_cfg || (ex_vec && ex_inst[6:0] == 7'h57 &&
+                    ex_inst[14:12] == 2 && ex_inst[31:26] == 16);
     wire ex_serial   = (ex_inst[6:0] == 7'h73) || (ex_inst[6:0] == 7'h0f);
     wire serial_busy = (ex_valid && ex_serial) || (mem_valid && mem_serial_q) ||
                        (mr_valid && mr_serial_q) || (wb_valid && wb_serial_q) || (commit_valid && commit_serial);
@@ -370,13 +373,18 @@ module exn_core #(
     wire [1:0] v_round;
     wire v_sat;
     wire v_legal, v_done, v_req, v_wait, v_store, v_enabled;
-    wire [4:0] v_vl;
-    wire [3:0] v_fault, v_index, v_start, v_strb;
+    wire [7:0] v_vl;
+    wire [3:0] v_fault, v_strb;
+    wire [6:0] v_index, v_start;
+    wire [31:0] v_result;
+    wire v_suppress;
     wire [31:0] v_type, v_addr, v_wdata;
     wire [2:0] v_size;
 `else
     wire v_legal = 0, v_done = 0, v_req = 0, v_wait = 0, v_store = 0;
-    wire [4:0] v_vl = 0;
+    wire [7:0] v_vl = 0;
+    wire [31:0] v_result = 0;
+    wire v_suppress = 0;
     wire [3:0] v_fault = 0, v_strb = 0;
     wire [31:0] v_addr = 0, v_wdata = 0;
     wire [2:0] v_size = 0;
@@ -471,12 +479,12 @@ module exn_core #(
     // even when unavailable. Within a pair, RAW and WAW both block pairing.
     localparam [2:0] SRC_RF = 0, SRC_EX = 1, SRC_MEM = 2, SRC_MR = 3,
                      SRC_LATE = 4, SRC_WAIT = 5, SRC_EX2 = 6, SRC_MEM2 = 7;
-    wire ex_bypass = !v_cfg && !ex_exception && !ex_read && !ex_amo && !ex_mul && ex_ready_value;
+    wire ex_bypass = !v_scalar && !ex_exception && !ex_read && !ex_amo && !ex_mul && ex_ready_value;
     // A late producer must be guaranteed to own MR on the next edge.
     wire [2:0] mem_source = !mem_transfer ? SRC_WAIT :
                             (mem_mul || mem_phase != MEM_DONE) ? SRC_LATE : SRC_MEM;
 
-    wire [4:0] ex_tag  = ex_valid && (ex_regwrite || v_cfg) ? ex_rd  : 5'd0;
+    wire [4:0] ex_tag  = ex_valid && (ex_regwrite || v_scalar) ? ex_rd  : 5'd0;
     wire [4:0] mem_tag = mem_valid && mem_regwrite ? mem_rd : 5'd0;
     wire [4:0] wb_tag = wb_valid && wb_regwrite ? wb_rd : 0;
     wire [4:0] wb2_tag = wb2_valid ? wb2_rd : 0;
@@ -832,12 +840,12 @@ module exn_core #(
                     mem_pc       <= ex_pc;
                     mem_inst     <= ex_raw_inst;
                     mem_addr     <= ex_alu;
-                    mem_result   <= v_cfg ? {27'b0,v_vl} :
+                    mem_result   <= v_cfg ? {24'b0,v_vl} : v_scalar ? v_result :
                                     (ex_write || ex_amo_is_sc) ? ex_rs2 : ex_result;
                     mem_amo_src2 <= ex_rs2;
                     mem_amo_op   <= ex_inst[31:27];
                     mem_rd       <= ex_rd;
-                    mem_regwrite <= ex_regwrite || v_cfg;
+                    mem_regwrite <= ex_regwrite || v_scalar;
                     mem_read     <= ex_read || ex_amo_is_lr;
                     mem_write    <= ex_write || ex_amo_is_sc;
                     mem_is_lr    <= ex_amo_is_lr;
@@ -1135,6 +1143,7 @@ module exn_core #(
         .inst(ex_inst), .rs1(ex_rs1), .rs2(ex_rs2),
         .vxrm(v_round), .saturated(v_sat),
         .vstart(v_start), .vl(v_vl), .vtype(v_type), .legal(v_legal),
+        .scalar_result(v_result), .suppress_fault(v_suppress),
         .busy(v_busy), .pack_ok(dc_pa[31:28] == 4'h8),
         .done(v_done), .fault(v_fault), .index(v_index),
         .req(v_req), .waiting(v_wait), .store(v_store),
@@ -1147,7 +1156,7 @@ module exn_core #(
 `ifdef EXN_VECTOR
         .vector_round(v_round), .vector_sat(v_sat),
         .vector_vl(v_vl), .vector_type(v_type), .vector_enabled(v_enabled),
-        .vector_start(v_start), .vector_restart(|v_fault ? v_index : 4'd0),
+        .vector_start(v_start), .vector_restart(|v_fault ? v_index : 7'd0),
         .vector_update((ex_transfer && ex_vec) || (ex_trap_take && |v_fault)),
 `endif
         .clk             (clk),
@@ -1272,7 +1281,7 @@ module exn_core #(
         .lsu_rdata      (lsu_rdata),
         .lsu_resp       (lsu_resp),
         .lsu_page_fault (mmu_lsu_pf),
-        .lsu_fault_ack  (mem_trap_take || (ex_trap_take && |v_fault)),
+        .lsu_fault_ack  (v_suppress || mem_trap_take || (ex_trap_take && |v_fault)),
         .dc_req_valid   (dc_req_valid),
         .dc_from_lsu    (dc_from_lsu),
         .dc_req_ready   (dc_req_ready),

@@ -26,7 +26,7 @@ jobs:
             verilator \
             yosys \
             iverilog \
-            clang llvm lld \
+            clang llvm lld qemu-user \
             gcc-riscv64-unknown-elf \
             device-tree-compiler \
             python3 \
@@ -43,8 +43,8 @@ jobs:
         run: |
           make doctor test-core test-zb TOOLCHAIN=llvm SEEDS=0
 
-      - name: Check optional RV32 vector subset with LLVM
-        run: make test-int8 bench-vector TOOLCHAIN=llvm SEEDS=0
+      - name: Check RV32 vector operations against QEMU with LLVM
+        run: make test-int8 test-zve bench-vector TOOLCHAIN=llvm SEEDS=0
 
       - name: Elaborate Verilog-2005 with Icarus
         run: |

@@ -249,19 +249,23 @@ test-vector: test-vector-unit
 		VERILATOR=$(VERILATOR) VECTOR=0 ASM_PROGS=test_vector_off C_PROGS= SEEDS="$(SEEDS)"
 	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/vector" sim-core \
 		VERILATOR=$(VERILATOR) VECTOR=1 ISA_ARCH=rv32imac_zicsr_zve32x_zvl128b \
-		ASM_PROGS="test_vector test_vector_fault" C_PROGS=test_vector_c \
+		ASM_PROGS="test_vector test_vector_fault test_zve32x" C_PROGS=test_vector_c \
 		SEEDS="$(SEEDS)" SIM_ARGS=+DIFFTEST=0
 	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/vector" sim-core \
 		VERILATOR=$(VERILATOR) VECTOR=1 ISA_ARCH=rv32imac_zicsr_zve32x_zvl128b \
 		ASM_PROGS=test_vector_chain C_PROGS= \
 		SEEDS="$(SEEDS)" SIM_ARGS="+DIFFTEST=0 +CHECK_CHAIN"
 
+.PHONY: test-zve
+test-zve: test-vector
+	python3 flows/zve/diff.py
+
 .PHONY: test-vector-unit
 test-vector-unit:
 	@mkdir -p $(BUILD_DIR)/vector/unit
 	$(VERILATOR) --cc --exe --build -Wall --top-module exn_vector \
 		--Mdir $(abspath $(BUILD_DIR))/vector/unit -CFLAGS "-std=c++17" \
-		rtl/vector/exn_vector.v $(abspath tb/exn_vector_tb.cpp)
+		rtl/core/exn_div.v rtl/vector/exn_vector.v $(abspath tb/exn_vector_tb.cpp)
 	$(BUILD_DIR)/vector/unit/Vexn_vector
 
 .PHONY: bench-vector
@@ -290,7 +294,7 @@ test-dot:
 	@mkdir -p $(BUILD_DIR)/int8/dot
 	$(VERILATOR) --cc --exe --build -Wall -DEXN_DP4A --top-module exn_vector \
 		--Mdir $(abspath $(BUILD_DIR))/int8/dot -CFLAGS "-DEXN_DP4A -std=c++17" \
-		rtl/vector/exn_vector.v $(abspath tb/exn_vector_tb.cpp)
+		rtl/core/exn_div.v rtl/vector/exn_vector.v $(abspath tb/exn_vector_tb.cpp)
 	$(BUILD_DIR)/int8/dot/Vexn_vector
 	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/int8/custom" sim-core \
 		VERILATOR=$(VERILATOR) VECTOR=1 DP4A=1 ISA_ARCH=rv32imac_zicsr_zve32x_zvl128b \

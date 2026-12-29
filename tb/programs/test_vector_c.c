@@ -19,5 +19,23 @@ int main(void) {
     }
     for (unsigned i = 0; i < N; ++i)
         if (z[i] != x[i] * 37 + y[i]) return i + 1;
-    return 0;
+    // Strip-mine across eight registers, gather with a smaller index
+    // group and compress the selected lanes into contiguous memory.
+    unsigned written = 0;
+    for (unsigned i = 0; i < N;) {
+        size_t n = __riscv_vsetvl_e32m8(N - i);
+        vuint8m2_t offsets = __riscv_vid_v_u8m2(n);
+        offsets = __riscv_vsll_vx_u8m2(offsets, 2, n);
+        vuint32m8_t data = __riscv_vluxei8_v_u32m8((const uint32_t *)&x[i], offsets, n);
+        vbool4_t keep = __riscv_vmsltu_vx_u32m8_b4(data, 0x80000000u, n);
+        vuint32m8_t packed = __riscv_vcompress_vm_u32m8(data, keep, n);
+        size_t count = __riscv_vcpop_m_b4(keep, n);
+        __riscv_vse32_v_u32m8((uint32_t *)&z[written], packed, count);
+        written += count;
+        i += n;
+    }
+    unsigned expected = 0;
+    for (unsigned i = 0; i < N; ++i)
+        if (x[i] < 0x80000000u && x[i] != z[expected++]) return N+i+1;
+    return written != expected;
 }

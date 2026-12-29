@@ -1,19 +1,19 @@
-// Experimental RVV integer subset. EX owns inst/rs1/rs2 until release.
-// Four arithmetic elements per cycle, one outstanding scalar LSU transfer.
-// LMUL=1 or fractional, EEW=SEW for memory. Inactive mask and tail elements are preserved.
+// Vector execution for RV32, VLEN=128, ELEN=32. The core holds EX inputs
+// until done. A single-register arithmetic producer can outlive EX.
 module exn_vector (
     input clk, rst, valid, finish, enabled,
     input [31:0] inst, rs1, rs2,
-    input [3:0] vstart,
+    input [6:0] vstart,
     input [1:0] vxrm,
     output reg saturated,
-    output reg [4:0] vl,
+    output reg [7:0] vl,
     output [31:0] vtype,
-    output legal, done,
+    output reg [31:0] scalar_result,
+    output legal, done, suppress_fault,
     output reg busy,
     input pack_ok,
     output reg [3:0] fault,
-    output [3:0] index,
+    output [6:0] index,
     output req, waiting, store,
     output [31:0] addr, wdata,
     output [3:0] wstrb,
@@ -22,38 +22,111 @@ module exn_vector (
     input [1:0] error,
     input [31:0] rdata
 );
-    localparam IDLE=3'd0, RUN=3'd1, WAIT_RESP=3'd2, DONE=3'd3, WRITE_HI=3'd4;
+    localparam IDLE=3'd0, RUN=3'd1, WAIT_RESP=3'd2, DONE=3'd3, DIV_WAIT=3'd4;
     reg [2:0] state;
     reg [127:0] vr [0:31];
-    reg [127:0] result, high;
     reg [7:0] vtype_lo;
     reg vill;
-    reg [3:0] pos;
+    reg [6:0] cursor;
+    wire [6:0] pos = state == IDLE ? vstart : cursor;
     wire [6:0] op = inst[6:0];
     wire [2:0] form = inst[14:12];
     wire [5:0] fn = inst[31:26];
     wire vm = inst[25];
     wire [4:0] vd = inst[11:7], vs1 = inst[19:15], vs2 = inst[24:20];
-    wire cfg = op == 7'h57 && form == 7;
+    wire opv = op == 7'h57;
+    wire cfg = opv && form == 7;
     wire ivli = inst[31:30] == 3;
     wire [31:0] requested = !inst[31] ? {21'b0,inst[30:20]} :
                             ivli ? {22'b0,inst[29:20]} : rs2;
-    // ELEN=32 permits mf2 for e8/e16 and mf4 for e8.
-    wire [2:0] frac = 3'd0 - requested[2:0];
-    wire bad_type = |requested[31:8] || requested[5:3] > 2 ||
-                    frac > 2 || (frac + requested[5:3]) > 2;
-    wire [4:0] max_vl = 5'd16 >> (requested[5:3] + frac);
-    wire pair = vtype_lo[2:0] == 0;
+    function [7:0] capacity;
+        input [2:0] lm;
+        begin
+            capacity = lm[2] ? 8'd16 >> (3'd0-lm) : 8'd16 << lm;
+        end
+    endfunction
+    wire [7:0] max_vl = capacity(requested[2:0]) >> requested[5:3];
+    wire bad_type = |requested[31:8] || requested[5:3] > 2 || max_vl < 4;
     wire [31:0] avl = ivli ? {27'b0,vs1} : vs1 != 0 ? rs1 :
-                      vd != 0 ? 32'hffffffff : {27'b0,vl};
+                      vd != 0 ? 32'hffffffff : {24'b0,vl};
     wire [1:0] sew = vtype_lo[4:3];
+    wire [7:0] bytes = capacity(vtype_lo[2:0]);
+    wire [7:0] vlmax = bytes >> sew;
     assign vtype = {vill,23'b0,vtype_lo};
+    assign done = state == DONE;
+    assign waiting = state == WAIT_RESP;
+    assign index = pos;
+
+    // A register group uses max(1, EMUL) physical registers.
+    function [3:0] span;
+        input [1:0] width;
+        input [7:0] count;
+        reg [9:0] extent;
+        begin
+            extent = {2'b0,count} << width;
+            case (extent)
+                4,8,16: span=1;
+                32: span=2;
+                64: span=4;
+                128: span=8;
+                default: span=0;
+            endcase
+        end
+    endfunction
+    function aligned;
+        input [4:0] base;
+        input [3:0] count;
+        begin
+            aligned = count != 0 && (base & ({1'b0,count}-5'd1)) == 0;
+        end
+    endfunction
+    function overlap;
+        input [4:0] left, right;
+        input [5:0] nl, nr;
+        begin
+            overlap = {1'b0,left} < {1'b0,right}+nr && {1'b0,right} < {1'b0,left}+nl;
+        end
+    endfunction
+    function [4:0] reg_offset;
+        input [6:2] n;
+        input [1:0] width;
+        begin
+            case (width)
+                0: reg_offset = {2'b0,n[6:4]};
+                1: reg_offset = {1'b0,n[6:3]};
+                default: reg_offset = n[6:2];
+            endcase
+        end
+    endfunction
+
     wire mem = op == 7'h07 || op == 7'h27;
     assign store = op == 7'h27;
-    wire width_ok = form == (sew == 0 ? 3'd0 : sew == 1 ? 3'd5 : 3'd6);
-    wire mem_ok = mem && inst[31:26] == 0 && vs2 == 0 && width_ok;
-    wire vi = form == 3;
-    wire mul = form == 2 || form == 6;
+    wire [1:0] mop = inst[27:26];
+    wire indexed = mem && mop[0];
+    wire strided = mem && mop == 2;
+    wire unit_stride = mem && mop == 0;
+    wire mask_mem = unit_stride && vs2 == 11;
+    wire whole_mem = unit_stride && vs2 == 8;
+    wire fof = unit_stride && vs2 == 16 && !store;
+    wire [3:0] fields = {1'b0,inst[31:29]}+1;
+    wire [1:0] eew = form == 0 ? 0 : form == 5 ? 1 : 2;
+    wire [1:0] data_width = indexed ? sew : eew;
+    wire [3:0] data_regs = span(data_width,vlmax);
+    wire [3:0] index_regs = span(eew,vlmax);
+    wire [7:0] data_total = fields * data_regs;
+    wire [7:0] index_bytes = vlmax << eew;
+    wire index_overlap = overlap(vd,vs2,data_total[5:0],{2'b0,index_regs});
+    wire index_ok = !indexed || (aligned(vs2,index_regs) &&
+        (!index_overlap || (store ? sew == eew : fields == 1 && (sew == eew ||
+         (sew < eew && vd == vs2) || (sew > eew && index_bytes >= 16 &&
+          vd+{1'b0,data_regs} == vs2+{1'b0,index_regs})))));
+    wire mem_ok = mem && !inst[28] && (form == 0 || form == 5 || form == 6) &&
+        (whole_mem ? vm && (!store || form == 0) && (fields & (fields-1'b1)) == 0 && aligned(vd,fields) :
+         mask_mem ? vm && form == 0 && fields == 1 :
+         (!unit_stride || vs2 == 0 || fof) && (store || vm || vd != 0) &&
+         aligned(vd,data_regs) && data_total <= 8 && {3'b0,vd}+data_total <= 32 && index_ok);
+    wire vi = opv && (form == 3);
+    wire mul = opv && (form == 2 || form == 6);
     wire cmp = !mul && fn[5:3] == 3;
     reg supported;
     always @* begin
@@ -68,41 +141,79 @@ module exn_vector (
     end
     wire alu_ok = op == 7'h57 && (mul ? (fn == 6'h25 || fn == 6'h2d) :
                   ((form == 0 || vi || form == 4) && supported));
-    // Mixed-width instructions use a single element pipeline. A 2-register
-    // group always starts on an even register. Widening may alias only the
-    // high half and narrowing only the low half (RVV overlap rules).
-    wire opv = op == 7'h57;
-    wire integer_form = form == 0 || vi || form == 4;
-    wire widen = opv && mul && (fn == 6'h38 || fn == 6'h3a || fn == 6'h3b ||
-                 fn == 6'h3c || fn == 6'h3d || (fn == 6'h3e && form == 6) || fn == 6'h3f);
-    wire narrow = opv && integer_form && (fn == 6'h2e || fn == 6'h2f);
-    wire scale = opv && integer_form && (fn == 6'h2a || fn == 6'h2b);
-    wire frac_mul = opv && (form == 0 || form == 4) && fn == 6'h27;
-    wire ext = opv && form == 2 && fn == 6'h12 &&
-               ((vs1[4:1] == 3 && sew >= 1) || (vs1[4:1] == 2 && sew == 2));
-    wire wide_sum = opv && form == 0 && (fn == 6'h30 || fn == 6'h31) && sew < 2;
+    wire iv = opv && (form == 0 || form == 4 || vi);
+    wire vv = opv && (form == 0 || form == 2);
+    wire widen = mul && fn >= 6'h30 && fn != 6'h39 && (fn != 6'h3e || form == 6);
+    wire wide_src = widen && fn[5:2] == 4'hd;
+    wire narrow = iv && fn[5:2] == 4'hb;
+    wire scale = iv && fn[5:1] == 5'h15;
+    wire frac_mul = iv && !vi && fn == 6'h27;
+    wire ext = opv && (form == 2 && fn == 6'h12 &&
+               ((vs1[4:1] == 3 && sew >= 1) || (vs1[4:1] == 2 && sew == 2)));
+    wire wide_sum = opv && (form == 0 && (fn == 6'h30 || fn == 6'h31) && sew < 2);
     wire reduce = wide_sum || (opv && form == 2 && fn < 8);
-    wire special = widen || narrow || scale || frac_mul || ext || reduce;
-    wire wide_ok = widen && sew < 2 && (!pair || !vd[0]) &&
-                   vd != vs2 && (form == 6 || vd != vs1);
-    wire narrow_ok = narrow && sew < 2 &&
-                     (!pair || (!vs2[0] && vd != (vs2 | 5'd1))) &&
-                     (form != 0 || (vs1 != vs2 && (!pair || vs1 != (vs2 | 5'd1))));
-    wire special_ok = wide_ok || narrow_ok || scale || frac_mul ||
-                      (ext && vd != vs2) || (reduce && vstart == 0);
+    wire avg = mul && fn[5:2] == 2;
+    wire sat_op = iv && fn[5:2] == 8 && !(vi && fn[1]);
+    wire carry = iv && fn[5:2] == 4 && !(vi && fn[1]) && (!vm || fn[0]);
+    wire imul = mul && (fn[5:3] == 4 || (fn[5:3] == 5 && fn[0]));
+    wire divide = mul && fn[5:2] == 8;
+    wire pop = opv && (form == 2 && fn == 16 && vs1[4:1] == 8);
+    wire extract = opv && (form == 2 && fn == 16 && vm && vs1 == 0);
+    wire insert = opv && (form == 6 && fn == 16 && vm && vs2 == 0);
+    wire mask_logic = opv && (form == 2 && fn[5:3] == 3 && vm);
+    wire unary = opv && (form == 2 && fn == 20);
+    wire prefix = unary && (vs1 == 1 || vs1 == 2 || vs1 == 3);
+    wire iota = unary && vs1 == 16;
+    wire vid = unary && vs1 == 17 && vs2 == 0;
+    wire compress = opv && (form == 2 && fn == 23 && vm);
+    wire gather16 = opv && (form == 0 && fn == 14);
+    wire gather = (iv && fn == 12) || gather16;
+    wire slide = opv && ((form == 3 || form == 4 || form == 6) && fn[5:1] == 7);
+    wire whole_move = vi && fn == 6'h27 && vm &&
+                      (vs1 == 0 || vs1 == 1 || vs1 == 3 || vs1 == 7);
+    wire [3:0] move_regs = vs1[3:0]+1;
+    wire mask_dest = (alu_ok && cmp) || (carry && fn[0]) || mask_logic || prefix;
+    wire mask_source = mask_logic || prefix || pop || iota;
+    wire [1:0] src_width = narrow || wide_src ? sew+1'b1 :
+                           ext ? (vs1[1] ? sew-1'b1 : 0) : sew;
+    wire [1:0] dst_width = (widen || wide_sum) ? sew+1'b1 : sew;
+    wire [1:0] rhs_width = gather16 ? 1 : sew;
+    // Each operand can use a different width. Mask registers and scalar
+    // reduction operands always occupy a single architectural register.
+    wire [3:0] da = mask_dest || reduce || insert ? 1 : span(dst_width,vlmax);
+    wire [3:0] sa = mask_source || extract ? 1 : span(src_width,vlmax);
+    wire [3:0] sb = mask_logic || compress || reduce ? 1 : span(rhs_width,vlmax);
+    wire alias_a = overlap(vd,vs2,{2'b0,da},{2'b0,sa});
+    wire alias_b = overlap(vd,vs1,{2'b0,da},{2'b0,sb});
+    wire [7:0] src_bytes = vlmax << src_width;
+    wire wide_alias_ok = (!alias_a || wide_src || (src_bytes >= 16 &&
+        vd+{1'b0,da} == vs2+{1'b0,sa})) && (!widen || !vv || !alias_b ||
+        (bytes >= 16 && vd+{1'b0,da} == vs1+{1'b0,sb}));
+    wire sources_overlap = overlap(vs1,vs2,{2'b0,sb},{2'b0,sa});
+    wire groups_ok = aligned(vd,da) && (vid || insert || aligned(vs2,sa)) &&
+        (!vv || ext || unary || aligned(vs1,sb)) &&
+        (vm || vd != 0 || reduce || (mask_dest && !prefix)) &&
+        (!(widen || narrow) || sew < 2) &&
+        (!(widen || ext) || wide_alias_ok) &&
+        (!narrow || !alias_a || vd == vs2) &&
+        (!(narrow || wide_src || (gather16 && sew != 1)) || !vv || !sources_overlap) &&
+        (!(slide && !fn[0]) || !alias_a) &&
+        (!gather || (!alias_a && (!vv || !alias_b))) &&
+        (!compress || (!alias_a && !alias_b)) &&
+        (!(prefix || iota) || !alias_a) &&
+        (!(reduce || prefix || iota || compress) || vstart == 0);
+    wire other = widen || narrow || scale || frac_mul || ext || reduce || avg ||
+        sat_op || carry || imul || mask_logic || prefix || iota || vid || compress ||
+        gather || slide || insert;
 `ifdef EXN_DP4A
-    // CUSTOM-0: signed dot of four byte pairs added to each e32 destination.
-    wire dot = op == 7'h0b && form == 0 && fn == 0 && sew == 2;
+    wire dot = op == 7'h0b && form == 0 && fn == 0 && sew == 2 && bytes <= 16;
 `else
     wire dot = 1'b0;
 `endif
+    wire arithmetic_ok = opv && (whole_move ? aligned(vd,move_regs) && aligned(vs2,move_regs) :
+        pop ? vstart == 0 : extract || ((alu_ok || other) && groups_ok));
     assign legal = enabled && (cfg ? (!inst[31] || ivli || inst[31:25] == 7'h40) :
-                   !vill && (mem_ok || alu_ok || special_ok || dot) &&
-                   (vm || vd != 0 || store || reduce || (alu_ok && cmp)));
-    assign done = state == DONE;
-    assign waiting = state == WAIT_RESP;
-    assign index = pos;
-
+        (whole_mem && mem_ok) || (!vill && (mem_ok || arithmetic_ok || (dot && (vm || vd != 0)))));
     function [31:0] element;
         input [127:0] data;
         input [3:0] n;
@@ -126,10 +237,33 @@ module exn_vector (
             endcase
         end
     endfunction
-    wire [15:0] mask = vr[0][15:0];
-    wire [127:0] a = vr[vs2], b = vr[vs1], old = vr[vd];
+    reg [2:0] field;
+    reg [7:0] count;
+    reg [31:0] reduction;
+    wire [127:0] mask = vr[0];
     wire [31:0] scalar = vi ? {{27{vs1[4]}},vs1} : rs1;
     wire [31:0] width_mask = sew == 0 ? 255 : sew == 1 ? 65535 : 32'hffffffff;
+    wire [7:0] limit = mask_mem ? (vl+8'd7)>>3 :
+        whole_mem ? ({fields,4'b0} >> eew) :
+        whole_move ? ({move_regs,4'b0} >> sew) : vl;
+    wire [1:0] dw = mem ? data_width : dst_width;
+    wire [6:0] dst_pos = compress ? count[6:0] : reduce || insert ? 0 : pos;
+    wire [4:0] field_offset = {2'b0,field} * {1'b0,data_regs};
+    wire [4:0] dest = vd + (mask_dest ? 0 : reg_offset(dst_pos[6:2],dw)) +
+                      (mem && !whole_mem ? field_offset : 0);
+    wire [4:0] rhs_reg = vs1 + (reduce || compress || mask_logic ? 0 : reg_offset(pos[6:2],rhs_width));
+    wire [127:0] b = vr[rhs_reg], old = vr[dest];
+    wire [31:0] y0 = form[2] || vi ? scalar & width_mask : element(b,pos[3:0],rhs_width);
+    wire [31:0] offset = form == 6 ? 1 : vi ? {27'b0,vs1} : rs1;
+    wire [31:0] gather_idx = vv ? y0 : vi ? {27'b0,vs1} : rs1;
+    wire [31:0] position = {25'b0,pos};
+    wire [31:0] read_idx = gather ? gather_idx : !slide ? position :
+                           fn[0] ? position+offset : position-offset;
+    wire slide_fill = slide && form == 6 && (fn[0] ? {1'b0,pos}+8'd1 == vl : pos == 0);
+    wire outside = read_idx >= {24'b0,vlmax} || (slide && fn[0] && read_idx < position);
+    wire [1:0] aw = indexed ? eew : src_width;
+    wire [4:0] lhs_reg = vs2 + (mask_source || extract ? 0 : reg_offset(read_idx[6:2],aw));
+    wire [127:0] a = vr[lhs_reg];
     // One non-trapping producer. Snapshot both operands, accumulator and
     // predicate so younger scalar instructions can reuse EX immediately.
     reg [127:0] p_a, p_b, p_old;
@@ -142,11 +276,12 @@ module exn_vector (
 `ifdef EXN_DP4A
     reg p_dot;
 `endif
-    wire fast = alu_ok || dot;
+    wire fast = (alu_ok && bytes <= 16) || dot;
     // Only stores and reductions may follow a live producer. A reduction
     // needs its seed immediately and must not compete for the write port.
+    wire store_chainable = store && unit_stride && vs2 == 0 && fields == 1 && eew == sew;
     wire blocked = busy && (p_cmp || (!vm && p_vd == 0) ||
-                   !(store || (reduce && p_vd != vs1 && p_vd != vd)));
+                   !(store_chainable || (reduce && p_vd != vs1 && p_vd != vd)));
     wire chain_reduce = busy && reduce && p_vd == vs2;
     wire chain_store = busy && store && p_vd == vd;
     wire [127:0] store_data = chain_store ? p_old : old;
@@ -218,28 +353,24 @@ module exn_vector (
         end
     endfunction
 
-    wire upper = sew == 0 ? pos[3] : pos[2];
-    wire [127:0] extra = vr[{narrow ? vs2[4:1] : vd[4:1],1'b1}];
-    wire [1:0] src_width = narrow ? sew+1'b1 : ext ? (vs1[1] ? sew-1'b1 : 0) : sew;
-    wire [1:0] dst_width = (widen || wide_sum) ? sew+1'b1 : sew;
-    wire [31:0] x0 = element(narrow && upper ? extra : chain_reduce ? p_old : a,pos,src_width);
-    wire [31:0] y0 = form[2] || vi ? scalar & width_mask : element(b,pos,sew);
+    wire [31:0] x0 = element(chain_reduce ? p_old : a,read_idx[3:0],aw);
     wire signed [31:0] xs = extend_signed(x0,src_width);
     wire signed [31:0] ys = extend_signed(y0,sew);
-    wire [31:0] acc = element(upper ? high : result,pos,dst_width);
-    // vwmulsu signs vs2. vwmaccsu signs vs1/rs1, vwmaccus signs vs2.
-    wire sign_x = fn == 6'h3a || fn == 6'h3b || fn == 6'h3d || fn == 6'h3e;
-    wire sign_y = fn == 6'h3b || fn == 6'h3d || fn == 6'h3f;
+    wire [31:0] acc = element(old,dst_pos[3:0],dst_width);
+    wire sign_x = widen && fn[3] ? (fn == 6'h3a || fn == 6'h3b || fn == 6'h3d || fn == 6'h3e) : fn[0];
+    wire sign_y = widen && fn[3] ? (fn == 6'h3b || fn == 6'h3d || fn == 6'h3f) : fn[0];
     wire [31:0] wx = sign_x ? xs : x0;
     wire [31:0] wy = sign_y ? ys : y0;
-    wire [31:0] wide_result = wx * wy + (fn[2] ? acc : 0);
-
+    wire [31:0] wide_result = fn[3] ? wx * wy + (fn[2] ? acc : 0) :
+                                       fn[1] ? wx - wy : wx + wy;
     // Fixed-point rounding uses the guard, sticky and retained low bits.
     wire [4:0] shift_mask = src_width == 0 ? 7 : src_width == 1 ? 15 : 31;
-    wire [4:0] distance = frac_mul ? shift_mask : y0[4:0] & shift_mask;
+    wire [4:0] distance = avg ? 1 : frac_mul ? shift_mask : y0[4:0] & shift_mask;
     wire signed [63:0] frac_product = xs * ys;
-    wire signed [63:0] scaled_input = frac_mul ? frac_product :
-        fn[0] ? {{32{xs[31]}},xs} : {32'b0,x0};
+    wire signed [63:0] sat_x = fn[0] ? {{32{xs[31]}},xs} : {32'b0,x0};
+    wire signed [63:0] sat_y = fn[0] ? {{32{ys[31]}},ys} : {32'b0,y0};
+    wire signed [63:0] sum = fn[1] ? sat_x-sat_y : sat_x+sat_y;
+    wire signed [63:0] scaled_input = avg ? sum : frac_mul ? frac_product : sat_x;
     wire signed [63:0] shifted = scaled_input >>> distance;
     wire [31:0] discarded = scaled_input[31:0] & ((32'd1 << distance)-1);
     wire [31:0] guard_bit = (32'd1 << distance) >> 1;
@@ -251,11 +382,11 @@ module exn_vector (
     wire signed [63:0] rounded = shifted + $signed({63'b0,increment});
     wire signed [63:0] ceiling = $signed({32'b0,width_mask}) >>> fn[0];
     wire signed [63:0] floor_val = fn[0] ? ~ceiling : 64'sd0;
-    wire saturate = (narrow || frac_mul) && (rounded > ceiling || rounded < floor_val);
+    wire saturate = ((narrow && fn[1]) || frac_mul) && (rounded > ceiling || rounded < floor_val);
     wire [31:0] fixed_result = !saturate ? rounded[31:0] :
                                rounded > ceiling ? ceiling[31:0] : floor_val[31:0];
 
-    wire [31:0] seed = element(pos == 0 ? b : result,0,dst_width);
+    wire [31:0] seed = pos == 0 ? element(b,0,dst_width) : reduction;
     wire signed [31:0] signed_seed = extend_signed(seed,sew);
     reg [31:0] folded;
     always @* begin
@@ -270,35 +401,123 @@ module exn_vector (
             default: folded = seed + (wide_sum && fn[0] ? xs : x0);
         endcase
     end
-    wire [31:0] special_value = widen ? wide_result :
-        ext ? (vs1[0] ? xs : x0) : fixed_result;
 
-    // Merge only fully active, naturally aligned RAM words. Keep the
-    // accepted width across translation changes while waiting for data.
-    assign addr = rs1 + ({28'b0,pos} << sew);
-    wire misaligned = (sew == 1 && addr[0]) || (sew == 2 && |addr[1:0]);
-    wire [4:0] group_size = 5'd4 >> sew;
-    wire [4:0] group_end = {1'b0,pos} + group_size;
-    wire [1:0] word_index = sew == 0 ? pos[3:2] : pos[2:1];
-    wire full_group = sew == 0 ? (pos[1:0] == 0 && (vm || &mask[pos[3:2]*4+:4])) :
-                      sew == 1 && !pos[0] && (vm || &mask[pos[3:1]*2+:2]);
-    reg merged_q;
-    wire merged = waiting ? merged_q :
-                  pack_ok && addr[1:0] == 0 && group_end <= vl && full_group;
-    assign size = merged ? 3'd2 : {1'b0,sew};
-    assign wstrb = merged ? 4'hf :
-                   (sew == 0 ? 4'h1 : sew == 1 ? 4'h3 : 4'hf) << addr[1:0];
-    assign wdata = merged ? store_data[word_index*32+:32] :
-                   element(store_data,pos,sew) << {addr[1:0],3'b0};
-    wire [31:0] loaded = rdata >> {addr[1:0],3'b0};
+    // Scalar-width integer operations. The high half is extracted at SEW,
+    // including the mixed signed/unsigned vmulhsu case.
+    wire [4:0] shift = y0[4:0] & (sew == 0 ? 5'd7 : sew == 1 ? 5'd15 : 5'd31);
+    wire signed [32:0] mul_x = fn[1] ? {xs[31],xs} : {1'b0,x0};
+    wire signed [32:0] mul_y = fn[0] ? {ys[31],ys} : {1'b0,y0};
+    wire [63:0] product = mul_x * mul_y;
+    wire [31:0] product_hi = sew == 0 ? product[39:8] : sew == 1 ? product[47:16] : product[63:32];
+    wire div_done;
+    wire [31:0] quotient;
     wire active = vm || mask[pos];
-    wire prefix_ready = chain_store ? group_end <= {1'b0,p_pos} :
-                        !chain_reduce || pos < p_pos;
+    exn_div u_div (
+        .clk(clk), .rst(rst), .flush(finish),
+        .start(state == RUN && divide && active),
+        .operand_a(fn[0] ? xs : x0), .operand_b(fn[0] ? ys : y0),
+        .div_op({fn[1],!fn[0]}), .result(quotient), .done(div_done)
+    );
+    wire [32:0] carry_sum = (fn[1] ? {1'b0,x0}-{1'b0,y0} : {1'b0,x0}+{1'b0,y0}) +
+                            (!vm && mask[pos] ? (fn[1] ? -33'd1 : 33'd1) : 0);
+    wire carry_out = sew == 0 ? carry_sum[8] : sew == 1 ? carry_sum[16] : carry_sum[32];
+    wire clipped = sum > ceiling || sum < floor_val;
+    wire [31:0] sat_result = sum > ceiling ? ceiling[31:0] :
+                             sum < floor_val ? floor_val[31:0] : sum[31:0];
+    reg [31:0] value;
+    always @* begin
+        if (reduce) value = active ? folded : seed;
+        else if (whole_move) value = x0;
+        else if (widen) value = wide_result;
+        else if (ext) value = vs1[0] ? xs : x0;
+        else if (narrow && !fn[1]) value = fn[0] ? $unsigned(xs >>> distance) : x0 >> distance;
+        else if (avg || scale || narrow || frac_mul) value = fixed_result;
+        else if (sat_op) value = sat_result;
+        else if (carry) value = fn[0] ? {31'b0,carry_out} : carry_sum[31:0];
+        else if (divide) value = quotient;
+        else if (insert || slide_fill) value = rs1;
+        else if (slide || gather) value = outside ? 0 : x0;
+        else if (compress) value = x0;
+        else if (vid) value = position;
+        else if (iota) value = {24'b0,count};
+        else if (prefix) value = {31'b0,count == 0 &&
+            (vs1 == 3 || (vs1 == 2 ? a[pos] : !a[pos]))};
+        else if (mask_logic) begin
+            case (fn[2:0])
+                0: value = {31'b0,a[pos] & ~b[pos]};
+                1: value = {31'b0,a[pos] & b[pos]};
+                2: value = {31'b0,a[pos] | b[pos]};
+                3: value = {31'b0,a[pos] ^ b[pos]};
+                4: value = {31'b0,a[pos] | ~b[pos]};
+                5: value = {31'b0,~(a[pos] & b[pos])};
+                6: value = {31'b0,~(a[pos] | b[pos])};
+                default: value = {31'b0,~(a[pos] ^ b[pos])};
+            endcase
+        end else if (mul) begin
+            case (fn)
+                6'h25: value = product[31:0];
+                6'h29: value = y0*acc+x0;
+                6'h2b: value = x0-y0*acc;
+                6'h2d: value = acc+x0*y0;
+                6'h2f: value = acc-x0*y0;
+                default: value = product_hi;
+            endcase
+        end else case (fn)
+            0: value = x0+y0;
+            2: value = x0-y0;
+            3: value = y0-x0;
+            4: value = x0 < y0 ? x0 : y0;
+            5: value = xs < ys ? x0 : y0;
+            6: value = x0 > y0 ? x0 : y0;
+            7: value = xs > ys ? x0 : y0;
+            9: value = x0 & y0;
+            10: value = x0 | y0;
+            11: value = x0 ^ y0;
+            23: value = active ? y0 : x0;
+            24: value = {31'b0,x0 == y0};
+            25: value = {31'b0,x0 != y0};
+            26: value = {31'b0,x0 < y0};
+            27: value = {31'b0,xs < ys};
+            28: value = {31'b0,x0 <= y0};
+            29: value = {31'b0,xs <= ys};
+            30: value = {31'b0,x0 > y0};
+            31: value = {31'b0,xs > ys};
+            37: value = x0 << shift;
+            40: value = x0 >> shift;
+            default: value = xs >>> shift;
+        endcase
+    end
+
+    // Segment fields are accessed in ascending order. On a fault vstart
+    // identifies the segment, so a restart may repeat its earlier fields.
+    wire [31:0] field_bytes = {29'b0,field} << data_width;
+    wire [31:0] stride = strided ? rs2 : {28'b0,fields} << data_width;
+    assign addr = rs1 + (indexed ? x0 : whole_mem ? position << data_width :
+                         position*stride) + field_bytes;
+    wire misaligned = (data_width == 1 && addr[0]) || (data_width == 2 && |addr[1:0]);
+    wire [7:0] group_size = 8'd4 >> data_width;
+    wire [7:0] group_end = {1'b0,pos}+group_size;
+    wire [1:0] word_index = data_width == 0 ? pos[3:2] : pos[2:1];
+    wire full_group = data_width == 0 ? (pos[1:0] == 0 && (vm || &mask[pos[6:2]*4+:4])) :
+                      data_width == 1 && !pos[0] && (vm || &mask[pos[6:1]*2+:2]);
+    reg merged_q;
+    wire merged = waiting ? merged_q : unit_stride && fields == 1 && vs2 == 0 &&
+                  pack_ok && addr[1:0] == 0 && group_end <= limit && full_group;
+    assign size = merged ? 3'd2 : {1'b0,data_width};
+    assign wstrb = merged ? 4'hf :
+                   (data_width == 0 ? 4'h1 : data_width == 1 ? 4'h3 : 4'hf) << addr[1:0];
+    assign wdata = merged ? store_data[word_index*32+:32] :
+                   element(store_data,pos[3:0],data_width) << {addr[1:0],3'b0};
+    wire [31:0] loaded = rdata >> {addr[1:0],3'b0};
+    wire prefix_ready = chain_store ? group_end <= {4'b0,p_pos} :
+                        !chain_reduce || pos < {3'b0,p_pos};
     assign req = state == RUN && mem && active && !misaligned && prefix_ready;
     wire accepted = req && ready;
     wire returned = (accepted || waiting) && response;
-    wire [4:0] next = mem && active && merged ? group_end : {1'b0,pos} + 5'd1;
-
+    wire failed = mem && active && (misaligned || (req && page_fault) || (returned && |error));
+    assign suppress_fault = state == RUN && fof && pos != 0 && req && page_fault;
+    wire [7:0] next = mem && active && merged ? group_end : {1'b0,pos}+8'd1;
+    wire more_fields = mem && active && !whole_mem && {1'b0,field}+4'd1 < fields;
     reg [127:0] p_updated;
     integer i;
     reg [3:0] idx;
@@ -306,14 +525,14 @@ module exn_vector (
         p_updated = p_old;
         for (i=0;i<4;i=i+1) begin
             idx = p_pos + i[3:0];
-            if ({1'b0,p_pos}+i[4:0] < vl && (p_vm || p_mask[idx] || p_fn == 6'h17)) begin
+            if ({4'b0,p_pos}+i[7:0] < vl && (p_vm || p_mask[idx] || p_fn == 6'h17)) begin
                 if (p_cmp) p_updated[{3'b0,idx}] = lane_data[i][0];
                 else p_updated = put(p_updated,idx,sew,lane_data[i]);
             end
         end
     end
 
-    wire p_last = {1'b0,p_pos} + 5'd4 >= vl;
+    wire p_last = {4'b0,p_pos} + 8'd4 >= vl;
     always @(posedge clk) begin
         if (rst) busy <= 0;
         else if (busy) begin
@@ -322,14 +541,14 @@ module exn_vector (
             busy <= !p_last;
         end else if (state == IDLE && valid && legal && fast && {1'b0,vstart} < vl) begin
             busy <= 1;
-            p_pos <= vstart;
+            p_pos <= vstart[3:0];
             p_vd <= vd;
             p_a <= a;
             p_b <= b;
             p_old <= old;
             p_fn <= fn;
             p_vm <= vm;
-            p_mask <= mask;
+            p_mask <= mask[15:0];
             p_mul <= mul;
             p_cmp <= cmp;
             p_use_scalar <= form[2] || vi;
@@ -340,71 +559,83 @@ module exn_vector (
         end
     end
 
-    reg [127:0] updated, updated_high;
+    // Ascending traversal is safe for legal same-register, low-half
+    // narrowing and high-half widening overlaps. Preserve all inactive bits.
+    wire write_lane = reduce ? next >= limit : compress ? b[pos] :
+        slide && !fn[0] && !slide_fill && position < offset ? 0 :
+        (active || carry || (iv && fn == 6'h17));
+    reg [127:0] updated;
     always @* begin
-        updated = result;
-        updated_high = high;
-        if (mem && active)
-            updated = merged ? put(result,{2'b0,word_index},2,rdata) : put(result,pos,sew,loaded);
-        if (special) begin
-            updated = result;
-            if (reduce) updated = put(result,0,dst_width,active ? folded : seed);
-            else if (active) begin
-                if (widen && upper) updated_high = put(high,pos,dst_width,special_value);
-                else updated = put(result,pos,dst_width,special_value);
-            end
-        end
+        if (mem && merged) updated = put(old,{2'b0,word_index},2,rdata);
+        else if (mask_dest) begin
+            updated = old;
+            updated[pos] = value[0];
+        end else updated = put(old,dst_pos[3:0],dw,mem ? loaded : value);
     end
-
+    wire advance = prefix_ready && !failed && (mem ? !active || returned :
+                   !divide || !active || div_done);
+    wire running = state == RUN || state == WAIT_RESP || state == DIV_WAIT;
+    wire write_foreground = running && advance && (mem ? !store && active : !pop && write_lane);
     always @(posedge clk) begin
         if (busy && p_last) vr[p_vd] <= p_updated;
+        else if (write_foreground) vr[dest] <= updated;
         if (accepted) merged_q <= merged;
         if (rst) begin
             state <= IDLE;
             vl <= 0;
             vill <= 1;
             vtype_lo <= 0;
-            pos <= 0;
+            cursor <= 0;
             fault <= 0;
             saturated <= 0;
+            field <= 0;
+            count <= 0;
+            scalar_result <= 0;
         end else if (finish) begin
             state <= IDLE;
             fault <= 0;
             saturated <= 0;
         end else case (state)
             IDLE: if (valid && legal && !blocked) begin
-                pos <= vstart;
-                result <= old;
-                high <= extra;
+                cursor <= vstart;
+                field <= 0;
+                count <= 0;
+                scalar_result <= extract ? extend_signed(element(a,0,sew),sew) :
+                                 pop && vs1[0] ? 32'hffffffff : 0;
                 if (cfg) begin
                     vill <= bad_type;
                     vtype_lo <= bad_type ? 0 : requested[7:0];
-                    vl <= bad_type ? 0 : avl < {27'b0,max_vl} ? avl[4:0] : max_vl;
+                    vl <= bad_type ? 0 : avl < {24'b0,max_vl} ? avl[7:0] : max_vl;
                     state <= DONE;
-                end else state <= fast || {1'b0,vstart} >= vl ? DONE : RUN;
+                end else state <= fast || extract || (insert && vstart != 0) ||
+                                  {1'b0,vstart} >= limit ? DONE : RUN;
             end
-            RUN, WAIT_RESP: begin
-                if (mem && active && (misaligned || (req && page_fault) || (returned && |error))) begin
-                    fault <= misaligned ? (store ? 6 : 4) :
+            RUN, WAIT_RESP, DIV_WAIT: begin
+                if (failed) begin
+                    if (fof && pos != 0) vl <= {1'b0,pos};
+                    else fault <= misaligned ? (store ? 6 : 4) :
                              page_fault ? (store ? 15 : 13) : (store ? 7 : 5);
-                    if (!store) vr[vd] <= result;
                     state <= DONE;
-                end else if (prefix_ready && (!mem || !active || returned)) begin
-                    result <= updated;
-                    high <= updated_high;
-                    if (active && saturate) saturated <= 1;
-                    if (next >= vl) begin
-                        if (!store) vr[vd] <= updated;
-                        state <= widen && pair ? WRITE_HI : DONE;
-                    end else begin
-                        pos <= next[3:0];
+                end else if (advance) begin
+                    if (reduce) reduction <= value;
+                    if (active && (saturate || (sat_op && clipped))) saturated <= 1;
+                    if ((compress && b[pos]) || ((prefix || iota || pop) && active && a[pos]))
+                        count <= count + 1'b1;
+                    if (pop && active && a[pos]) begin
+                        if (!vs1[0]) scalar_result <= scalar_result + 1;
+                        else if (count == 0) scalar_result <= position;
+                    end
+                    if (more_fields) begin
+                        field <= field + 1'b1;
+                        state <= RUN;
+                    end else if (next >= limit || insert) state <= DONE;
+                    else begin
+                        field <= 0;
+                        cursor <= next[6:0];
                         state <= RUN;
                     end
                 end else if (accepted) state <= WAIT_RESP;
-            end
-            WRITE_HI: begin
-                vr[vd | 5'd1] <= high;
-                state <= DONE;
+                else if (divide) state <= DIV_WAIT;
             end
             default: state <= DONE;
         endcase

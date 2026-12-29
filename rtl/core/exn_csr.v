@@ -1,12 +1,12 @@
 module exn_csr (
 `ifdef EXN_VECTOR
-    input wire [4:0] vector_vl,
+    input wire [7:0] vector_vl,
     input wire [31:0] vector_type,
     output reg [1:0] vector_round,
     input wire vector_sat,
     input wire vector_update,
-    input wire [3:0] vector_restart,
-    output reg [3:0] vector_start,
+    input wire [6:0] vector_restart,
+    output reg [6:0] vector_start,
     output wire vector_enabled,
 `endif
     input  wire        clk,
@@ -159,7 +159,7 @@ module exn_csr (
     always @(posedge clk) begin
         if (rst) vector_start <= 0;
         else if (vector_update) vector_start <= vector_restart;
-        else if (csr_we && csr_addr == 12'h008) vector_start <= csr_next[3:0];
+        else if (csr_we && csr_addr == 12'h008) vector_start <= csr_next[6:0];
     end
 `else
     wire [31:0] status_read = mstatus;
@@ -173,8 +173,8 @@ module exn_csr (
             12'h009: begin csr_rdata = {31'b0,sat_sticky}; csr_exists = vector_enabled; end
             12'h00a: begin csr_rdata = {30'b0,vector_round}; csr_exists = vector_enabled; end
             12'h00f: begin csr_rdata = {29'b0,vector_round,sat_sticky}; csr_exists = vector_enabled; end
-            12'h008: begin csr_rdata = {28'b0,vector_start}; csr_exists = vector_enabled; end
-            12'hc20: begin csr_rdata = {27'b0,vector_vl}; csr_exists = vector_enabled; end
+            12'h008: begin csr_rdata = {25'b0,vector_start}; csr_exists = vector_enabled; end
+            12'hc20: begin csr_rdata = {24'b0,vector_vl}; csr_exists = vector_enabled; end
             12'hc21: begin csr_rdata = vector_type; csr_exists = vector_enabled; end
             12'hc22: begin csr_rdata = 16; csr_exists = vector_enabled; end
 `endif

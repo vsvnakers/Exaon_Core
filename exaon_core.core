@@ -51,7 +51,7 @@ parameters:
     paramtype: vlogdefine
   EXN_VECTOR:
     datatype: bool
-    description: Enable the experimental integer vector subset (not full Zve32x)
+    description: Enable the experimental RV32 integer vector unit
     paramtype: vlogdefine
   RESET_PC:
     datatype: str

@@ -82,6 +82,22 @@ stored:
     # Repeat with word merging. Two completed words now mean vstart=8.
     ecall
 passed:
+    # A noninitial fault on a fault-only-first load shortens vl. Check
+    # both ordinary and segmented forms, then access the same unmapped
+    # page explicitly to detect a stale or incorrectly suppressed fault.
+    li a2, 0x40001ff8
+    vle8ff.v v4, (a2)
+    csrr t0, vl
+    li t1, 8
+    bne t0, t1, fail
+    vsetivli zero, 16, e8, m1, tu, mu
+    vlseg2e8ff.v v4, (a2)
+    csrr t0, vl
+    li t1, 4
+    bne t0, t1, fail
+    csrr t0, vstart
+    bnez t0, fail
+    vsetivli zero, 16, e8, m1, tu, mu
     # Unmapped third page. The younger vector add must not run before
     # the older scalar fault. Skip both instructions in the handler.
     li a2, 0x40002000

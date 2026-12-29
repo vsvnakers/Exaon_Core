@@ -8,13 +8,13 @@ docker run --rm --network=none exaon-int8:dev
 docker run --rm --network=none exaon-int8:dev make bench-int8 bench-vector
 ```
 
-[镜像](Dockerfile)使用按摘要指定的 Ubuntu 24.04，安装 LLVM 18、LLD、Verilator、Icarus 和 Yosys，并复制源码。首次构建需要访问 Ubuntu 软件源，发行版包的补丁版本可能更新。修改源码后重新构建，软件包安装层可复用。默认命令在容器内编译并执行 `make test-int8`。容器退出后删除临时结果。全套 CoreMark、Embench 和 OpenROAD 另用原有[对比环境](../compare/README.md)与[物理流程](../openroad/README.md)。
+[镜像](Dockerfile)使用按摘要指定的 Ubuntu 24.04，安装 LLVM 18、LLD、Verilator、Icarus、Yosys 和 QEMU 用户模式，并复制源码。首次构建需要访问 Ubuntu 软件源，发行版包的补丁版本可能更新。修改源码后重新构建，软件包安装层可复用。默认命令在容器内编译并执行 `make test-int8 test-zve`。容器退出后删除临时结果。全套 CoreMark、Embench 和 OpenROAD 另用原有[对比环境](../compare/README.md)与[物理流程](../openroad/README.md)。
 
-本机已安装工具时可用 `make test-int8 TOOLCHAIN=llvm`。GCC 需要支持 RVV intrinsics，示例为 `make test-int8 TOOLCHAIN=gcc RV_PREFIX=riscv-none-elf-`。汇编使用标准 `rv32imac_zicsr_zve32x_zvl128b` 目标和 ILP32 ABI，硬件仍是[实验子集](../../docs/vector.md)。
+本机已安装工具时可用 `make test-int8 TOOLCHAIN=llvm`。GCC 需要支持 RVV intrinsics，示例为 `make test-int8 TOOLCHAIN=gcc RV_PREFIX=riscv-none-elf-`。汇编使用标准 `rv32imac_zicsr_zve32x_zvl128b` 目标和 ILP32 ABI，硬件边界见[向量说明](../../docs/vector.md)。
 
 ## 指令和接口
 
-开启 `EXN_VECTOR`。下表的标准操作按 [RISC-V V 规范](https://docs.riscv.org/reference/isa/unpriv/v-st-ext.html)使用对应的向量、标量或立即数形式，ELEN 限制为 32。新增的混合宽度、归约和定点通路每拍处理一个元素。目的组为两寄存器时，多用一拍写回高半部。
+开启 `EXN_VECTOR`。下表的标准操作按 [RISC-V V 规范](https://docs.riscv.org/reference/isa/unpriv/v-st-ext.html)使用对应的向量、标量或立即数形式，ELEN 限制为 32。新增的混合宽度、归约和定点通路每拍处理一个元素。当前按元素位置选择目的寄存器并写回。
 
 | 操作 | 指令及限制 |
 |---|---|
@@ -43,7 +43,7 @@ docker run --rm --network=none exaon-int8:dev make bench-int8 bench-vector
 - [点积微基准](../../tb/programs/bench_int8.S)在相同 CPU 上预热后测量 256 对有符号字节，I/D 各 4 KiB，L2 关闭。标量按四路展开，两条向量路径都用对齐的 32 位加载。`rdcycle` 只包围调用。另测长度 0 到 33 和未对齐输入。
 - [SoC 验证](check_soc.py)使用 8 KiB L1、64 KiB L2、512 KiB 双路 L3。分别在空载及双设备流量发生器和 DMA 同时运行时核对点积与退休数。这里的 cycles 包括启动、预热和正确性检查。
 
-### 本次结果
+### c320b45 向量 P0 结果
 
 在 Apple Silicon 上构建镜像，以 `--network=none` 从源码运行，容器内为 Clang 18.1.3 和 Verilator 5.020。测试使用 0、1、7、42 四个总线随机种子。本机 LLVM 与容器结果一致。GCC 15.2 也通过整核测试，代码布局与周期略有差异。
 
@@ -78,7 +78,7 @@ SoC 整个测试程序空载用 26,081 周期，并发用 26,166 周期，两次
 
 对照重跑 c15a484 和 c320b45，均启用自定义点积。P0 修复后面积增加 16,651 µm²（3.54%）。两版建立时间总负余量为零，均达到 200 MHz 目标。估算频率仅差 0.01 MHz，性能提升来自周期减少。P0 修复后最慢路径由 `u_core.ex_inst[26]` 到 `u_core.u_vector.vr[16][103]`，后续可检查向量译码到写回的组合路径。频率使用布局寄生估计，未做布线和多角签核。
 
-以下命令从 P0 版本复现与 c15a484 的对比，每次使用新输出目录。
+以下命令从 P0 版本复现与 c15a484 的对比，每次使用新输出目录。测量后续 Zve32x 改动时，将基线替换为 c320b45。
 
 ```sh
 set -e
