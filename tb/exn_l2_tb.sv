@@ -1,6 +1,6 @@
 // Small direct-mapped instance to force conflicts and interleave writes.
 module exn_l2_tb;
-    reg clk=0, rst=1;
+    reg clk=0, rst=1, invalidate=0;
     always #5 clk=~clk;
     task tick;
         begin @(posedge clk); #1; end
@@ -14,7 +14,7 @@ module exn_l2_tb;
     wire [31:0] idata, ddata;
     wire [1:0] ie, de;
     exn_axi_arbiter #(.L2_INDEX_BITS(3)) dut (
-        .clk(clk), .rst(rst), .ifu_req_valid(ireq), .ifu_req_ready(ir),
+        .clk(clk), .rst(rst), .invalidate_l2(invalidate), .ifu_req_valid(ireq), .ifu_req_ready(ir),
         .ifu_addr(addr), .ifu_len(len), .ifu_resp_valid(iv), .ifu_resp_last(il),
         .ifu_rdata(idata), .ifu_resp(ie), .lsu_rd_req_valid(dreq), .lsu_rd_req_ready(dr),
         .lsu_rd_addr(addr), .lsu_rd_len(len), .lsu_rd_size(3'd2),
@@ -90,6 +90,9 @@ module exn_l2_tb;
             addr=A+16*j;
             access_line(1,1,4,900+4*j,-1,-1);
         end
+        invalidate=1; tick(); invalidate=0;
+        addr=A;
+        access_line(1,0,4,901,-1,-1);
         $display("PASS L2 sharing, conflicts, error beats, invalidation, bypass and reset");
         $finish;
     end

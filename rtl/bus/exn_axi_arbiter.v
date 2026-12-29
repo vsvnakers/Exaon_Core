@@ -3,6 +3,7 @@ module exn_axi_arbiter #(
 )(
     input         clk,
     input         rst,
+    input         invalidate_l2,
 
     // IFU read channel
     input         ifu_req_valid,
@@ -168,9 +169,14 @@ module exn_axi_arbiter #(
                 end
                 // Conservative invalidation also drops an alias at this index.
                 if (write_start && lsu_wr_addr[31:28] == 4'h8) valid[wr_index] <= 0;
+                if (invalidate_l2) begin
+                    valid <= {N{1'b0}};
+                    discard <= 1;
+                end
             end
         end
     end else begin : g_bypass
+        wire unused_invalidate = invalidate_l2;
         assign lookup_hit = 0;
         assign replay = 0;
         assign replay_word = 0;

@@ -22,7 +22,10 @@ module exn_cache_tb;
         .flush(flush), .invalidate(inv), .invalidate_addr(addr)
     );
 
-    reg drq, store;
+    reg drq, store, clean, bvalid;
+    reg [1:0] bresp;
+    wire cleaned, wb_valid, wb_last;
+    wire [31:0] wb_data;
     wire dr, dv, dm;
     wire [31:0] dw;
     wire [1:0] de;
@@ -30,16 +33,18 @@ module exn_cache_tb;
         .clk(clk), .rst(rst), .cpu_req_valid(drq), .cpu_req_ready(dr),
         .cpu_addr(addr), .cpu_write(store), .cpu_size(3'd2),
         .cpu_wdata(32'h12345678), .cpu_wstrb(4'b0010),
-        .cpu_resp_valid(dv), .cpu_rdata(dw), .cpu_resp(de), .flush_req(1'b0),
+        .cpu_resp_valid(dv), .cpu_rdata(dw), .cpu_resp(de), .flush_req(clean),
+        .flush_done(cleaned), .invalidate_clean(flush),
         .mem_rd_req_valid(dm), .mem_rd_req_ready(1'b1),
         .mem_rd_resp_valid(beat), .mem_rd_resp_last(last),
         .mem_rd_rdata(data), .mem_rd_resp(error), .mem_wr_req_ready(1'b1),
-        .mem_wr_wready(1'b1), .mem_wr_bvalid(1'b0), .mem_wr_bresp(2'b00)
+        .mem_wr_wvalid(wb_valid), .mem_wr_wdata(wb_data), .mem_wr_wlast(wb_last),
+        .mem_wr_wready(1'b1), .mem_wr_bvalid(bvalid), .mem_wr_bresp(bresp)
     );
 
     task reset;
         begin
-            req = 0; drq = 0; store = 0; ready = 1; beat = 0; last = 0;
+            clean = 0; bvalid = 0; bresp = 0; req = 0; drq = 0; store = 0; ready = 1; beat = 0; last = 0;
             flush = 0; inv = 0; addr = BASE; data = 0; error = 0;
             rst = 1; tick(); rst = 0;
         end
@@ -103,6 +108,27 @@ module exn_cache_tb;
         end
     endtask
 
+    task clean_line(input integer fail);
+        integer k, words;
+        begin
+            drq=0; clean=1; tick(); clean=0; words=0;
+            for (k=0; k<32 && !cleaned; k=k+1) begin
+                if (wb_valid) begin
+                    if (wb_data !== 100+words+(words==0 ? 32'h5600 : 0) ||
+                        wb_last !== (words==3)) $fatal(1,"writeback data");
+                    words=words+1;
+                end
+                tick();
+                bvalid=words==4;
+                bresp=fail ? 2 : 0;
+            end
+            bvalid=0;
+            if (!cleaned || words!=4) $fatal(1,"incomplete clean");
+            flush=1; tick(); flush=0; drq=1; #1;
+            if (dv !== (fail!=0)) $fatal(1,"clean invalidation lost dirty data or retained clean line");
+        end
+    endtask
+
     integer off, bad, stall;
     initial begin
         for (off=0; off<4; off=off+1) begin
@@ -115,6 +141,10 @@ module exn_cache_tb;
             reset(); ic_fill(off,0,-1,1);
             reset(); ic_fill(off,0,-1,2);
         end
+        reset(); dc_fill(0,-1,1);
+        clean_line(1); // failed response must preserve the dirty line
+        clean_line(0); // retry writes the same data, then invalidates
+        $display("PASS failed clean, retry and invalidation");
         // Two tags in the same set, alternating ways and word parity.
         reset(); ic_fill(0,0,-1,0);
         addr=BASE+64; req=1; tick(); req=0;

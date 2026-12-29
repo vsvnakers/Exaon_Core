@@ -4,6 +4,10 @@ This directory holds the board-support files for running supervisor-mode OS stac
 
 Large upstream source trees (`linux`, `busybox`, `musl`) and Cargo build outputs are intentionally kept out of the RTL repository (or attached as optional git submodules) to keep `Exaon_Core` lightweight.
 
+## Tested Linux path
+
+The [Linux 6.6 framebuffer demo](linux/demo/README.md) builds a freestanding RV32 initramfs with a graphical game. It uses the optional SystemVerilog SoC and a simulated RGB332 device. The BusyBox workspace below remains a separate option.
+
 ## Directory Structure
 
 ```text

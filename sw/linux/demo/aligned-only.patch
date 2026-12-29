@@ -1,0 +1,11 @@
+--- a/arch/riscv/kernel/cpufeature.c
++++ b/arch/riscv/kernel/cpufeature.c
+@@ -569,2 +569,6 @@ void check_unaligned_access(int cpu)
+-	long speed = RISCV_HWPROBE_MISALIGNED_SLOW;
+-
++	long speed = RISCV_HWPROBE_MISALIGNED_SLOW;
++
++	/* Exaon traps unaligned accesses and this SBI does not emulate them. */
++	per_cpu(misaligned_access_speed, cpu) = RISCV_HWPROBE_MISALIGNED_UNSUPPORTED;
++	return;
++

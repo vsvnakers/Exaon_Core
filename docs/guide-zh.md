@@ -4,6 +4,11 @@
 
 先用 `make doctor` 检查工具链，再跑 `make test`。如果只想看性能结论，可以直接读[同频跑分与时序报告](../flows/compare/RESULTS.md)。所有命令都从仓库根目录执行。
 
+## 新 SoC 和 Linux 图形演示
+
+- `make test-soc` 验证四主设备、双目标交叉互连和 DMA。运行 `make bench-soc` 获取[并发与缓存对照](../flows/soc/README.md)。
+- [Linux 6.6 游戏演示](../sw/linux/demo/README.md)使用 RustSBI 和 Sv32 启动，游戏直接作为用户态 PID 1 运行。先构建内核，再用 `make play` 启动本机查看器。
+
 ## 一条指令怎样通过六级流水线
 
 | 阶段 | 硬件在做什么 | 观察重点 |

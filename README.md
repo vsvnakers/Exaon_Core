@@ -14,6 +14,12 @@ The six-stage core can retire two instructions in order. The older slot handles 
 
 ![Exaon Core SoC & Microarchitecture](docs/assets/exaon_soc_architecture.svg)
 
+## Heterogeneous SoC and graphics demo
+
+The optional [SystemVerilog wrapper](flows/soc/README.md) adds a 4×2 AXI interconnect, DMA, 64 KiB of shared SRAM and configurable L2 and system caches. The GPU and NPU ports have traffic generators in simulation. Run `make test-soc` for correctness and `make bench-soc` for the contention study.
+
+[Star Ferry](sw/linux/demo/README.md) runs as a Linux 6.6 userspace program on the simulated RV32 CPU. With the prerequisites installed, run `make linux-image`, then `make linux-demo` for a four-frame check or `make play` for keyboard control.
+
 ## Key Features
 
 - **ISA & Privilege**: **RV32IMAC + Zicsr + Zifencei** with **M/S/U privilege modes**, trap delegation (`medeleg`/`mideleg`), full Supervisor CSRs (`sstatus`/`sie`/`sip`/`stvec`/`sscratch`/`sepc`/`scause`/`stval`/`satp`), PMP (`pmpcfg0`/`pmpaddr0..3`), `SRET`, `SFENCE.VMA`, `WFI`, and 64-bit `mcycle`/`minstret`/`time` counters

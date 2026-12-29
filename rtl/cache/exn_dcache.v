@@ -18,6 +18,7 @@ module exn_dcache #(
 
     // Clean/flush dirty lines for FENCE / FENCE.I
     input         flush_req,
+    input         invalidate_clean,
     output reg    flush_done,
 
     // Memory read channel (4-beat burst refill or 1-beat uncached read)
@@ -278,10 +279,10 @@ module exn_dcache #(
 
                 S_WB_RESP: begin
                     if (mem_wr_bvalid) begin
-                        if (p_way)
-                            dirty1[p_set] <= 1'b0;
-                        else
-                            dirty0[p_set] <= 1'b0;
+                        if (mem_wr_bresp == 2'b00) begin
+                            if (p_way) dirty1[p_set] <= 1'b0;
+                            else dirty0[p_set] <= 1'b0;
+                        end
 
                         if (wb_for_flush) begin
                             if (flush_last) begin
@@ -396,6 +397,12 @@ module exn_dcache #(
 
                 default: state <= S_IDLE;
             endcase
+            // FENCE.I retires only after the writeback walk. Never evict a
+            // line whose writeback failed or permit a stale clean DMA hit.
+            if (invalidate_clean) begin
+                valid0 <= valid0 & dirty0;
+                valid1 <= valid1 & dirty1;
+            end
         end
     end
 endmodule

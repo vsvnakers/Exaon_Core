@@ -1165,6 +1165,7 @@ module exn_core #(
         .cpu_rdata         (dc_rdata),
         .cpu_resp          (dc_resp),
         .flush_req         (dcache_flush_req),
+        .invalidate_clean  (fence_flush),
         .flush_done        (dcache_flush_done),
         .mem_rd_req_valid  (mem_lsu_rd_req_valid),
         .mem_rd_req_ready  (mem_lsu_rd_req_ready),
@@ -1194,6 +1195,7 @@ module exn_core #(
     exn_axi_arbiter #(.L2_INDEX_BITS(L2_INDEX_BITS)) u_arbiter (
         .clk               (clk),
         .rst               (rst),
+        .invalidate_l2     (fence_flush),
         .ifu_req_valid     (mem_ifu_req_valid),
         .ifu_req_ready     (mem_ifu_req_ready),
         .ifu_addr          (mem_ifu_addr),

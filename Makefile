@@ -135,3 +135,46 @@ test-l2:
 .PHONY: check-banks
 check-banks:
 	YOSYS="$(YOSYS)" python3 flows/yosys/check_banks.py
+
+.PHONY: test-soc bench-soc
+test-soc: test-fabric
+	bash flows/soc/build.sh p1
+	$(RVCC) -O2 -ffreestanding -nostdlib -march=$(ISA_ARCH) -mabi=ilp32 -Wl,-T,tb/programs/link.ld -Wl,--no-relax -o build/soc/dma.elf flows/compare/start.S tb/programs/test_dma.c
+	$(OBJCOPY) -O binary build/soc/dma.elf build/soc/dma.bin
+	build/soc/p1/Vexn_soc_tb build/soc/dma.bin 2 12
+	build/soc/p1/Vexn_soc_tb build/soc/dma.bin 4 12
+
+.PHONY: dma-boot
+dma-boot:
+	mkdir -p build/soc
+	$(RVCC) -march=$(ISA_ARCH) -mabi=ilp32 -nostdlib -Wl,-Ttext=0x80a00000 -Wl,-e,_start -o build/soc/boot.elf tb/programs/dma_boot.S
+	$(OBJCOPY) -O binary build/soc/boot.elf build/soc/boot.bin
+
+bench-soc: test-soc compare-programs dma-boot
+	for v in p0 wide large l2 caches boot0 boot1; do bash flows/soc/build.sh $$v || exit 1; done
+	python3 flows/soc/bench.py
+
+.PHONY: linux-soc linux-demo
+linux-soc: firmware
+	mkdir -p build/os
+	$(VERILATOR) --cc --exe --build -j 4 --top-module exn_linux_soc_tb --Mdir build/os/soc \
+		-CFLAGS "-O3 -std=c++17 -DEXN_SOC" -f rtl/filelist.f -f rtl/soc/filelist.f \
+		tb/exn_linux_soc_tb.sv $(CURDIR)/tb/exn_linux_main.cpp
+
+linux-demo: linux-soc
+	build/os/soc/Vexn_linux_soc_tb --bios $(BUILD_DIR)/sw/rustsbi-exaon.bin --kernel build/os/Image \
+		--dtb build/os/exaon.dtb --display build/os/screen --expect "STAR FERRY FRAME 4" --max-cycles 350000000
+
+.PHONY: linux-image play
+linux-image:
+	bash sw/linux/demo/kernel.sh
+
+play: linux-soc
+	python3 sw/linux/demo/view.py
+
+.PHONY: test-fabric
+test-fabric:
+	mkdir -p build/soc
+	$(VERILATOR) --binary --timing -j 4 --top-module exn_fabric_tb --Mdir build/soc/unit \
+		-f rtl/soc/filelist.f tb/exn_fabric_tb.sv
+	build/soc/unit/Vexn_fabric_tb

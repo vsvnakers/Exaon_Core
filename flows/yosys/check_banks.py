@@ -8,23 +8,26 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def check(directory, top, source, params, width, depth):
-    script = (f'read_verilog "{ROOT}/rtl/cache/exn_sram_bank.v" "{ROOT}/rtl/{source}"; '
+def check(directory, top, source, params, width, depth, tags=None):
+    script = (f'read_verilog -sv "{ROOT}/rtl/cache/exn_sram_bank.v" "{ROOT}/rtl/{source}"; '
               f"chparam {params} {top}; hierarchy -check -top {top}; "
               "proc; flatten; opt; memory -nomap; opt; check -assert; write_json banks.json")
     subprocess.run([os.environ.get("YOSYS", "yosys"), "-q", "-p", script],
                    cwd=directory, check=True)
     modules = json.loads((directory / "banks.json").read_text())["modules"]
-    banks = []
+    banks, tag_banks = [], []
     for module in modules.values():
         for name, cell in module["cells"].items():
-            if cell["type"] != "$mem_v2" or not name.endswith(".mem"):
+            if cell["type"] != "$mem_v2" or not name.endswith((".ram", ".tags") if tags else ".mem"):
                 continue
             shape = tuple(int(cell["parameters"][key], 2) for key in
                           ("WIDTH", "SIZE", "RD_PORTS", "WR_PORTS", "RD_CLK_ENABLE", "WR_CLK_ENABLE"))
-            if shape != (width, depth, 1, 1, 1, 1):
+            is_tag = name.endswith(".tags")
+            if shape != (tags if is_tag else width, depth, 1, 1, 1, 1):
                 raise ValueError(f"Unexpected bank {name} {shape}")
-            banks.append(name)
+            (tag_banks if is_tag else banks).append(name)
+    if tags and len(tag_banks) != 4:
+        raise ValueError(f"Expected four tag banks in {top}, found {tag_banks}")
     if len(banks) != 4:
         raise ValueError(f"Expected four banks in {top}, found {banks}")
     print(f"PASS {top} 4 x {depth} rows x {width} bits, synchronous read and write")
@@ -36,3 +39,7 @@ if __name__ == "__main__":
               "-set INDEX_BITS 7 -set BURST_ENABLE 1", 32, 256)
         check(Path(tmp), "exn_axi_arbiter", "bus/exn_axi_arbiter.v",
               "-set L2_INDEX_BITS 11", 145, 512)
+
+        for bits in (12, 14):
+            check(Path(tmp), "exn_line_store", "soc/exn_line_store.sv",
+                  f"-set INDEX {bits}", 128, 1 << (bits - 2), tags=28-bits)

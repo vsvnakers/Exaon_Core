@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Star Ferry · Exaon</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#e7f7fa;background:#090f21;font:16px/1.6 system-ui;display:grid;min-height:100vh;place-items:center}
+main{width:min(92vw,820px);padding:26px 0}header,nav{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+h1{font:bold clamp(30px,6vw,56px) monospace;letter-spacing:-2px;margin:0 0 12px}
+small{color:#8caccf;font:13px monospace;letter-spacing:2px}#status{color:#58efd1}
+section{background:#000055;display:grid;place-items:center;border:2px solid #29536e;border-radius:8px;overflow:hidden;aspect-ratio:8/5;margin:12px 0 20px}
+img{width:100%;image-rendering:pixelated}button{background:#142742;color:white;border:1px solid #396585;border-radius:8px;padding:12px 18px;cursor:pointer;font:inherit;touch-action:none}
+button:active,button.on{background:#58efd1;color:#0c2030}p{color:#afc7de}strong{color:#58efd1}
+</style>
+<main><small>EXAON / RV32IMAC · LINUX 6.6</small>
+<header><h1>STAR FERRY</h1><span id="status">正在启动 Linux…</span></header>
+<section><img hidden alt="RV32 Linux 帧缓冲"></section>
+<nav><button data-k="1">↑ 上移</button><button data-k="2">↓ 下移</button><button data-k="3">R 重置</button><button class="on" data-k="0">A 自动驾驶</button></nav>
+<p>驾驶飞船收集<strong>绿色能源</strong>，避开红色陨石。按方向键接管飞船，按 A 恢复自动驾驶。画面由模拟 CPU 绘制。</p>
+</main>
+<script>
+const img=document.querySelector('img'),statusText=document.querySelector('#status');
+let prev,queue=Promise.resolve();
+async function refresh(){
+ try {
+  const r=await fetch('/frame',{cache:'no-store'});
+  if(r.ok){
+   const url=URL.createObjectURL(await r.blob());
+   img.src=url;img.hidden=false;if(prev)URL.revokeObjectURL(prev);prev=url;
+   statusText.textContent='● 运行中 · 128 × 80';
+  }
+ }catch{statusText.textContent='模拟器已断开'}
+ setTimeout(refresh,70)
+}
+function key(n){
+ queue=queue.catch(()=>{}).then(()=>fetch('/'+n,{method:'POST'}));
+ document.querySelector('[data-k="0"]').classList.toggle('on',n===0)
+}
+for(const b of document.querySelectorAll('button')){
+ b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);key(+b.dataset.k)};
+ b.onlostpointercapture=()=>{if(+b.dataset.k)key(4)}
+}
+const keys={ArrowUp:1,ArrowDown:2,r:3,a:0};
+onkeydown=e=>{if(e.key in keys){e.preventDefault();if(!e.repeat)key(keys[e.key])}};
+onkeyup=e=>{if(keys[e.key])key(4)};
+refresh()
+</script></html>

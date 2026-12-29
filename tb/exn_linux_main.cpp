@@ -1,4 +1,10 @@
+#ifdef EXN_SOC
+#include "Vexn_linux_soc_tb.h"
+using LinuxTop = Vexn_linux_soc_tb;
+#else
 #include "Vexn_axi4_top.h"
+using LinuxTop = Vexn_axi4_top;
+#endif
 #include "verilated.h"
 #include <chrono>
 #include <cstdint>
@@ -48,7 +54,10 @@ int main(int argc, char **argv) {
   std::string rx_init;
   std::string trigger_str;
   std::string cmd_str;
-  std::string expect_str;
+  std::string expect_str, display;
+  constexpr uint32_t fb_base = 0x41000000;
+  std::vector<uint32_t> pixels(128*80/4);
+  bool trace_traps = false;
   uint32_t bios_addr   = 0x80000000u;
   uint32_t kernel_addr = 0x80400000u;
   uint32_t dtb_addr    = 0x83e00000u;
@@ -68,6 +77,8 @@ int main(int argc, char **argv) {
     else if (arg == "--cmd" && i + 1 < argc)         cmd_str     = argv[++i];
     else if (arg == "--expect" && i + 1 < argc)      expect_str  = argv[++i];
     else if (arg == "--max-cycles" && i + 1 < argc)  max_cycles  = std::strtoull(argv[++i], nullptr, 0);
+    else if (arg == "--display" && i + 1 < argc) display = argv[++i];
+    else if (arg == "--trace-traps") trace_traps = true;
     else if (arg == "--quiet")                       verbose_stats = false;
   }
 
@@ -90,7 +101,7 @@ int main(int argc, char **argv) {
   for (char c : rx_init)
     rx_queue.push(static_cast<uint8_t>(c));
 
-  Vexn_axi4_top dut;
+  LinuxTop dut;
 
   // AXI4 Read slave state
   bool     rd_active  = false;
@@ -177,7 +188,13 @@ int main(int argc, char **argv) {
         rd_id     = ar_i;
       } else if (rd_active && !rd_valid_q) {
         rd_valid_q = true;
-        if (in_ram(rd_addr)) {
+        if (!display.empty() && rd_addr == fb_base + 0x3004) {
+          std::ifstream keys(display + ".key");
+          unsigned key = 0;
+          keys >> key;
+          rd_data_q = key;
+          rd_resp_q = 0;
+        } else if (in_ram(rd_addr)) {
           rd_data_q = ram[(rd_addr - RAM_BASE) >> 2];
           rd_resp_q = 0u;
         } else if ((rd_addr & ~0xfffu) == FINISHER_ADDR) {
@@ -207,7 +224,19 @@ int main(int argc, char **argv) {
         wr_resp_q = 0u;
       }
       if (w_hs) {
-        if (in_ram(aw_addr_q)) {
+        if (!display.empty() && aw_addr_q - fb_base < pixels.size()*4 && w_s == 15) {
+          pixels[(aw_addr_q - fb_base)/4] = w_d;
+        } else if (!display.empty() && aw_addr_q == fb_base + 0x3000 && w_s == 15) {
+          // Publish a complete RGB332 frame atomically to the host viewer.
+          const auto tmp = display + ".tmp";
+          std::ofstream file(tmp, std::ios::binary);
+          file.write(reinterpret_cast<const char*>(pixels.data()), pixels.size()*4);
+          file.close();
+          if (!file || std::rename(tmp.c_str(), display.c_str())) {
+            std::perror("display"); std::exit(2);
+          }
+          if (w_d <= 4) std::fprintf(stderr, "[display] frame %u\n", w_d);
+        } else if (in_ram(aw_addr_q)) {
           uint32_t &slot = ram[(aw_addr_q - RAM_BASE) >> 2];
           if (w_s & 1u) slot = (slot & 0xffffff00u) | (w_d & 0x000000ffu);
           if (w_s & 2u) slot = (slot & 0xffff00ffu) | (w_d & 0x0000ff00u);
@@ -265,7 +294,12 @@ int main(int argc, char **argv) {
 
     if (dut.retire_valid)         ++retired;
     if (dut.retire2_valid)        ++retired;
-    if (dut.retire_trap)          ++traps;
+    if (dut.retire_trap) {
+      ++traps;
+      if (trace_traps && dut.retire_trap_cause != 9 && traps < 10000)
+        std::fprintf(stderr, "trap %08x pc %08x cyc %llu\n", dut.retire_trap_cause,
+                     dut.retire_trap_pc, static_cast<unsigned long long>(cycles));
+    }
     if (dut.perf_icache_hit)      ++ic_hits;
     if (dut.perf_icache_miss)     ++ic_misses;
     if (dut.perf_dcache_hit)      ++dc_hits;

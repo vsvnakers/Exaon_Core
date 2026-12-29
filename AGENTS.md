@@ -1,6 +1,7 @@
 # Exaon Core
 
 - Start with `docs/architecture.md`. The current RV32IMAC core uses six stages and in-order dual issue. Slot 2 handles integer ALU operations and conditional branches.
+- For memory-system work use `rtl/soc/exn_soc.sv`, `make test-soc` and `make bench-soc`. See `flows/soc/README.md` for software ownership rules. Keep the Verilog-only CPU flow independent.
 - Check SRAM inference with `make check-banks` and verify physical timing with the target memories. Use `flows/openroad/measure.sh` then `close.sh` on both designs. Keep Zba/Zbb optional.
 - Run `make test test-cache test-l2 test-zb` after RTL changes. For performance work, run `make compare` and check image hashes against `flows/compare/pipeline.csv`. Keep cycle gains separate from clock frequency changes.
 - At handoff, update the focus above if it changed and summarize the result and next step in the commit message.

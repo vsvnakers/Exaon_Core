@@ -4,6 +4,8 @@
 
 Exaon Core (`exn_axi4_top`) integrates a 6-stage in-order **RV32IMAC + Zicsr + Zifencei** processor (`exn_core`), a 2-level **Sv32 MMU** (`exn_mmu`), 2-way set-associative **L1 I/D caches**, a concurrent read/write **AXI4 master interface**, and optional internal Linux-capable SoC peripherals (**CLINT**, **SiFive PLIC**, **NS16550A UART**).
 
+The optional [SystemVerilog SoC](../flows/soc/README.md) wraps this CPU in `exn_soc` with four requesters, two memory targets, a DMA engine and independent cache parameters. The [Linux game](../sw/linux/demo/README.md) runs on that wrapper.
+
 ![Exaon Core SoC & Microarchitecture](assets/exaon_soc_architecture.svg)
 
 ## 2. Pipeline Stages & Execution
@@ -36,7 +38,7 @@ The divider produces two quotient bits per iteration by testing three multiples 
 - **Late operands** — An immediate consumer of a multiply or L1 load hit waits one cycle. Once MEM confirms transfer, ID can issue the consumer with a late operand select. In the following cycle EX reads the final value from WB. All four sources can use this path. A held EX captures the value before WB moves on. Misses, incomplete atomics and page faults cannot release an operand prematurely.
 - **Multiplier** — Only an accepted EX transfer launches a multiply. Partial products and reduction advance alongside MEM and WB. The core captures the product in the older commit slot. An independent multiply may start every cycle. The standalone multiplier retains its registered output. Division still holds EX for the iterative operation. The fixed alignment relies on multiply instructions always crossing MEM in one cycle.
 - **Atomic Operations (RV32A)**: `LR.W` sets a word-aligned reservation register; `SC.W` checks and clears the reservation (returning `0` on success, `1` on failure); any non-matching store or trap clears the reservation. `AMO*.W` executes a 2-phase read-modify-write in MEM through `exn_amo_alu`.
-- **Cache Coherence (`FENCE` / `FENCE.I`)**: Both `FENCE` and `FENCE.I` clean dirty lines in `exn_dcache` to backing memory. `FENCE.I` additionally invalidates `exn_icache`, flushes `exn_bpu`, and resets the `exn_ifetch` prefetch queue. Normal stores snoop `exn_icache` automatically.
+- **Cache Coherence (`FENCE` / `FENCE.I`)**: Both `FENCE` and `FENCE.I` clean dirty lines in `exn_dcache` to backing memory. `FENCE.I` additionally invalidates clean D-cache lines, the optional CPU read cache and `exn_icache`, flushes `exn_bpu`, and resets the `exn_ifetch` prefetch queue. Normal stores snoop `exn_icache` automatically.
 - **Precise Traps & Privilege Delegation**: `SYSTEM` (`ECALL`, `EBREAK`, `MRET`, `SRET`, `SFENCE.VMA`, `WFI`, CSR ops) and `FENCE*` serialize cleanly. Exceptions (`0, 2, 3, 4, 6, 8, 9, 11, 12, 13, 15`) and interrupts (`MSIP/MTIP/MEIP/SSIP/STIP/SEIP`) drain older stages before delegating via `medeleg`/`mideleg` to `stvec` (S-mode) or `mtvec` (M-mode), supporting both Direct and Vectored trap modes.
 
 ## 3. Privilege Architecture, RustSBI Boot & Sv32 MMU
@@ -71,7 +73,10 @@ Default address decode in `exn_icache`, `exn_dcache`, and `exn_axi_router`:
 | `0x0201_0000` – `0x0bff_ffff` | On-chip SRAM | Cacheable | — |
 | `0x0c00_0000` – `0x0fff_ffff` | Internal SiFive PLIC (`ENABLE_PLIC=1`) | **Uncached** | Priority (`+0x4`), Enable (`+0x2000/+0x2080`), Claim (`+0x200004/+0x201004`) |
 | `0x1000_0000` – `0x1000_00ff` | Internal NS16550A UART (`ENABLE_UART=1`) | **Uncached** | RBR/THR, IER, IIR/FCR, LCR, MCR, LSR, MSR, SCR; IRQ -> PLIC Src 1 |
+| `0x1001_0000` – `0x1001_0fff` | DMA control and counters (CPU on `exn_soc`) | **Uncached** | 32-bit MMIO |
 | `0x2000_0000` – `0x3fff_ffff` | Boot ROM / Flash | Cacheable | — |
+| `0x4100_0000` – `0x4100_3fff` | Simulator display and controls | **Uncached** | Only with `--display` |
+| `0x5000_0000` – `0x5000_ffff` | Shared SRAM (`exn_soc`) | **Uncached** | 64 KiB, four byte lanes |
 | `0x8000_0000` – `0x9fff_ffff` | Main Memory (4-beat INCR burst) | Cacheable (WB/WA) | 64 MB mapped in `Vexn_axi4_top` (`0x8000_0000`–`0x83ff_ffff`) |
 | Other ranges | External MMIO / Peripherals | **Uncached** | Forwarded to external AXI4 bus |
 
@@ -119,7 +124,7 @@ See the [dual-issue comparison](../flows/compare/RESULTS.md) for matched workloa
 | `bench_muldiv.S` | 15,818 / 0.127 | 14,122 / 0.142 | 14,122 / 0.142 | 5,887 / 0.340 | **2.69x** |
 | `bench_c_kernel.c` (`-O2`) | 18,197 / 0.261 | 14,923 / 0.319 | 9,044 / 0.526 | 7,515 / 0.633 | **2.42x** |
 
-## 7. RTL Module Inventory (25 Verilog-2005 Modules)
+## 7. CPU RTL Module Inventory (25 Verilog-2005 Modules)
 
 | Module | Path | Role |
 | :--- | :--- | :--- |
@@ -179,6 +184,6 @@ D-cache writes ─── invalidate indexed L2 entry ─────────
 
 Only aligned four-beat, 32-bit reads in 0x80000000–0x8fffffff can populate the cache. The lookup adds one cycle to the read path, including bypasses. A hit supplies one word per cycle. The original write channel remains independent. A write drops the indexed entry even for an alias and blocks installation of a conflicting refill. A failed read leaves its victim untouched. Reset clears valid bits. The data and tag arrays use synchronous reads. A real implementation needs SRAM mapping, bank layout, timing and power analysis.
 
-There is no snoop interface for other bus masters. Keep the option disabled for memory updated by another bus master until the platform supplies cache maintenance or coherence. FENCE.I alone does not invalidate this L2.
+There is no snoop interface for other bus masters. Keep the option disabled for memory updated by another bus master until the platform supplies cache maintenance or coherence. On this implementation FENCE.I drops the valid bits and cancels installation of an outstanding fill. It does not coordinate ownership with another writer.
 
 Run `make test-l2` for sharing, conflicts, write hazards, errors, bypass and reset. Run `make test-core L2_INDEX_BITS=11` for randomized core checks. See the [capacity study](../flows/compare/L2.md) for the benchmark configuration.
