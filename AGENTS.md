@@ -1,5 +1,6 @@
 # Exaon Core
 
+- Develop and commit on `dev`. Keep `core/e1`, `core/e2` and `core/p1` at their tagged snapshots. Use detached worktrees for comparisons. See `docs/versions.md`.
 - Start with `docs/architecture.md`. The current RV32IMAC core uses eight stages (IF, PD, ID, EX, MEM, MR, WB, COMMIT) and in-order dual issue. Slot 2 handles integer ALU operations and conditional branches.
 - For memory-system work use `rtl/soc/exn_soc.sv`, `make test-soc` and `make bench-soc`. See `flows/soc/README.md` for software ownership rules. Keep the Verilog-only CPU flow independent.
 - The SoC defaults to 8 KiB per L1. Run `make test-video test-warp test-seip` for graphics, compute loads and interrupt isolation. Run `make linux-image` then `make bench-video` for the Linux game. See `flows/video/README.md`.
