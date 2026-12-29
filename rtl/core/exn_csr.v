@@ -300,7 +300,11 @@ module exn_csr (
                     12'h344: begin
                         mip_ssip <= csr_next[1];
                         mip_stip <= csr_next[5];
-                        mip_seip <= csr_next[9];
+                        // SEIP reads include the PLIC line. CSRRS/CSRRC must
+                        // modify only the software bit, never latch the line.
+                        mip_seip <= (csr_op == 2'b01) ? csr_wdata[9] :
+                                    (csr_op == 2'b10) ? mip_seip | csr_wdata[9] :
+                                                       mip_seip & ~csr_wdata[9];
                     end
                     12'h3a0: pmpcfg0    <= csr_next;
                     12'h3b0: pmpaddr0   <= csr_next;
