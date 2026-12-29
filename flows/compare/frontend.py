@@ -1,4 +1,4 @@
-"""Replay the same 20 images on tagged P1 and the working tree after make compare."""
+"""Replay the same 20 images on P1, the preceding front end and the working tree after make compare."""
 import csv
 import hashlib
 import os
@@ -23,19 +23,25 @@ def table(path):
     return by_name
 
 
-def simulate(src, bits, ref):
+EVENTS = "i_join i_under d_restart d_join d_under local_predictions".split()
+
+
+def simulate(src, bits, ref, profile=False):
     dest = src / f"obj{bits}"
+    monitors = [str(HERE / "profile.sv")]
+    if profile:
+        monitors.append(str(HERE / "hybrid_profile.sv"))
     subprocess.run(["verilator", "--cc", "--exe", "--build", "-j", str(JOBS),
                     "-DSYNTHESIS", str(HERE / "sim.cpp"), "--top-module", "exn_axi4_top",
                     "--Mdir", str(dest), f"-GICACHE_INDEX_BITS={bits}",
                     f"-GDCACHE_INDEX_BITS={bits}", "-GICACHE_BURST_ENABLE=1",
-                    "-f", "rtl/filelist.f", str(HERE / "profile.sv")], cwd=src, check=True)
+                    "-f", "rtl/filelist.f", *monitors], cwd=src, check=True)
 
     def run(name):
         image = OUT / "images" / (name + ".bin")
         log = subprocess.check_output([dest / "Vexn_axi4_top", image], text=True, timeout=600)
         values = dict(item.split("=") for line in log.splitlines()
-                      if line.startswith(("issued=", "status=")) for item in line.split())
+                      if line.startswith(("issued=", "status=", "i_join=")) for item in line.split())
         r = ref[name]
         cycles = int(values["cycles"])
         if (values["status"] != "0" or values["retired"] != r["retired"]
@@ -43,42 +49,47 @@ def simulate(src, bits, ref):
                 or sum(int(values[k]) for k in BUCKETS) != cycles
                 or (bits == 7 and cycles != int(r["ex_cycles"]))):
             raise ValueError((src, bits, name, values))
-        return name, cycles
+        return name, (cycles, [int(values[key]) for key in EVENTS] if profile else [])
 
     with ThreadPoolExecutor(JOBS) as pool:
-        return dict(pool.map(run, ref))
+        results = dict(pool.map(run, ref))
+    return {k: v[0] for k, v in results.items()}, {k: v[1] for k, v in results.items()}
 
 
 def main():
     p1 = table(HERE / "eight.csv")
+    previous = table(HERE / "frontend.csv")
     dev = table(OUT / "results.csv")
     pipeline_ref = table(HERE / "pipeline.csv")
     for name, r in dev.items():
         digest = hashlib.sha256((OUT / "images" / (name + ".bin")).read_bytes()).hexdigest()
-        if digest != r["sha256"] or any(r[k] != other[name][k] for other in (p1, pipeline_ref)
+        if digest != r["sha256"] or any(r[k] != other[name][k] for other in (p1, previous, pipeline_ref)
                                        for k in ("sha256", "retired", "crc", "cv_cycles")):
             raise ValueError(name)
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:
-        old = Path(tmp) / "p1"
-        new = Path(tmp) / "dev"
-        old.mkdir()
+        old, front, new = (Path(tmp) / name for name in ("p1", "front", "dev"))
         new.mkdir()
-        archive = Path(tmp) / "p1.tar"
-        subprocess.run(["git", "archive", "-o", archive, "p1-v1.0", "rtl"], cwd=ROOT, check=True)
-        subprocess.run(["tar", "-xf", archive], cwd=old, check=True)
+        for directory, revision in ((old, "p1-v1.0"), (front, "eefe7aa")):
+            directory.mkdir()
+            archive = directory / "rtl.tar"
+            subprocess.run(["git", "archive", "-o", archive, revision, "rtl"], cwd=ROOT, check=True)
+            subprocess.run(["tar", "-xf", archive], cwd=directory, check=True)
         (new / "rtl").symlink_to(ROOT / "rtl", target_is_directory=True)
         rows = []
         for bits in (7, 8):
-            a, b = simulate(old, bits, p1), simulate(new, bits, dev)
+            a, _ = simulate(old, bits, p1)
+            prev, _ = simulate(front, bits, previous)
+            b, events = simulate(new, bits, dev, profile=True)
             kib = 1 << (bits - 5)
             for name in dev:
-                rows.append([kib, name, a[name], b[name]])
-            ratios = {k: a[k] / b[k] for k in a}
-            print(kib, "KiB CoreMark", ratios.pop("coremark"),
-                  "Embench", statistics.geometric_mean(ratios.values()), flush=True)
-    with (OUT / "frontend_l1.csv").open("w", newline="") as f:
+                rows.append([kib, name, a[name], prev[name], b[name], *events[name]])
+            for label, base in (("P1", a), ("eefe7aa", prev)):
+                ratios = {k: base[k] / b[k] for k in base}
+                print(kib, "KiB vs", label, "CoreMark", ratios.pop("coremark"),
+                      "Embench", statistics.geometric_mean(ratios.values()), flush=True)
+    with (OUT / "hybrid_l1.csv").open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
-        writer.writerow(["l1_kib", "test", "p1_cycles", "dev_cycles"])
+        writer.writerow(["l1_kib", "test", "p1_cycles", "frontend_cycles", "dev_cycles", *EVENTS])
         writer.writerows(rows)
 
 

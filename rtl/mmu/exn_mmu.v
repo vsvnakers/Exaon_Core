@@ -51,6 +51,7 @@ module exn_mmu #(
 
     // D-Cache physical port (shared between LSU and coherent Hardware PTW)
     output        dc_req_valid,
+    output        dc_from_lsu,
     input         dc_req_ready,
     output        dc_write,
     output [31:0] dc_pa,
@@ -234,6 +235,7 @@ module exn_mmu #(
     wire lsu_go_dc    = lsu_req_valid && !ptw_owns_dc && !lsu_pf_latched &&
                         (!lsu_mmu_en || (dtlb_hit && lsu_perm_ok));
 
+    assign dc_from_lsu   = lsu_go_dc;
     assign dc_req_valid  = (ptw_state == PTW_REQ) ? 1'b1 : lsu_go_dc;
     assign dc_write      = (ptw_state == PTW_REQ) ? 1'b0 : lsu_write;
     assign dc_pa         = (ptw_state == PTW_REQ) ? ptw_pte_addr : (lsu_mmu_en ? lsu_pa_xlate : lsu_va);

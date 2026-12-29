@@ -26,11 +26,11 @@ module exn_cache_tb;
     reg [1:0] bresp;
     wire cleaned, wb_valid, wb_last;
     wire [31:0] wb_data;
-    wire dr, dv, dm, fast_hit;
+    wire dr, dv, dm, fast_hit, tail_error;
     wire [31:0] dw;
     wire [1:0] de;
     exn_dcache #(.SET_BITS(2)) dc (
-        .clk(clk), .rst(rst), .fast_load(fast_load), .fast_hit(fast_hit), .fast_data(), .cpu_req_valid(drq), .cpu_req_ready(dr),
+        .clk(clk), .rst(rst), .fast_load(fast_load), .fast_hit(fast_hit), .tail_error(tail_error), .fast_data(), .cpu_req_valid(drq), .cpu_req_ready(dr),
         .cpu_addr(addr), .cpu_write(store), .cpu_size(3'd2),
         .cpu_wdata(32'h12345678), .cpu_wstrb(4'b0010),
         .cpu_resp_valid(dv), .cpu_rdata(dw), .cpu_resp(de), .flush_req(clean),
@@ -89,6 +89,7 @@ module exn_cache_tb;
     task dc_fill(input integer off, bad, write);
         integer k;
         begin
+            fast_load=0; // conservative PTW/atomic and write path
             addr = BASE + 4*off; drq = 1; store = write; #1;
             if ({dr,dv} !== 2'b10) $fatal(1,"expected D miss");
             tick(); drq = 0;
@@ -103,7 +104,7 @@ module exn_cache_tb;
                 if (dv !== 0) $fatal(1,"duplicate D response");
                 tick();
             end
-            store = 0; drq = 1; #1;
+            fast_load=1; store = 0; drq = 1; #1;
             if (fast_hit !== (bad<0)) $fatal(1,"D line installed incorrectly");
             tick(); drq=0; #1;
             if (bad<0 && dw !== (100+off+(write ? 32'h5600 : 0))) $fatal(1,"D store merge");
@@ -138,10 +139,92 @@ module exn_cache_tb;
         end
     endtask
 
+    // Earlier errors suppress a speculative restart. An error after a
+    // successful restart cancels installation and raises the sideband once.
+    task load_restart(input integer word_num, bad_beat);
+        integer k, first;
+        begin
+            reset();
+            addr=BASE+4*word_num; drq=1; tick(); drq=0; tick();
+            first=(bad_beat>=0 && bad_beat<=word_num) ? 3 : word_num;
+            for (k=0; k<4; k=k+1) begin
+                data=300+k; beat=1; last=k==3; error=k==bad_beat ? 2 : 0; #1;
+                if (dv!==(k==first) || tail_error!==(k==bad_beat && k>first))
+                    $fatal(1,"D restart timing word=%d bad=%d beat=%d",word_num,bad_beat,k);
+                if (dv && (dw!==300+word_num ||
+                    de!==((bad_beat>=0 && bad_beat<=word_num) ? 2 : 0)))
+                    $fatal(1,"D restart payload");
+                tick(); beat=0; last=0; error=0; #1;
+                if (dv || tail_error) $fatal(1,"extra response in D bubble");
+                tick();
+            end
+            drq=1; #1;
+            if (fast_hit!==(bad_beat<0)) $fatal(1,"D failed fill is resident");
+        end
+    endtask
+
+    task data_tail(input integer failure);
+        begin
+            reset(); dc_fill(0,-1,0); // way zero is resident
+            addr=BASE+64; drq=1; #1;
+            if (!dr || fast_hit) $fatal(1,"expected D miss in second way");
+            tick(); drq=0; tick();
+            beat=1; data=200; #1;
+            if (!dv || dw!==200 || de!=0) $fatal(1,"critical beat restart");
+            tick(); beat=0; drq=1; addr=BASE+128; #1;
+            if (dr || dv || dm) $fatal(1,"second D miss overwrote MSHR");
+            addr=BASE; store=1; #1;
+            if (dr) $fatal(1,"store during refill");
+            store=0; fast_load=0; #1;
+            if (dr) $fatal(1,"PTW during refill");
+            fast_load=1; addr=BASE+68; data=201; beat=1; #1;
+            if (!dr || !dv || fast_hit || dw!==201 || dm) $fatal(1,"D merge");
+            tick(); addr=BASE+12; data=202; #1;
+            if (!dr || !fast_hit || dv) $fatal(1,"D hit under miss");
+            tick(); drq=0; beat=0; #1;
+            if (dw!==103 || dv) $fatal(1,"D other way corrupted");
+            beat=1; last=1; error=failure ? 2 : 0; data=203; #1;
+            if (dv || tail_error!==(failure!=0)) $fatal(1,"D tail error/duplicate");
+            tick(); beat=0; last=0; error=0; drq=1; addr=BASE+72; #1;
+            if (fast_hit!==(failure==0) || tail_error) $fatal(1,"D install on failed tail");
+            tick(); drq=0; #1;
+            if (!failure && dw!==202) $fatal(1,"D refill bank lost data");
+        end
+    endtask
+
+    task instruction_tail(input integer other, failure);
+        begin
+            reset(); ic_fill(0,0,-1,0);
+            addr=BASE+64; req=1; tick(); req=0;
+            beat=1; data=200; tick(); data=201; #1;
+            if (!iv || iw!==200 || inext!==201) $fatal(1,"I early pair");
+            tick(); req=1; addr=other ? BASE : BASE+72; data=202; #1;
+            if (!ir || im || iv) $fatal(1,"I tail request");
+            tick(); req=0; ready=0; data=203; last=1; error=failure ? 2 : 0; #1;
+            if (!iv || iw!==(other ? 100 : 202) || inext!==(other ? 101 : 203) ||
+                ie!==((!other && failure) ? 2 : 0)) $fatal(1,"I tail response");
+            tick(); beat=0; last=0; error=0; data=0;
+            repeat (2) begin
+                if (!iv || iw!==(other ? 100 : 202) || inext!==(other ? 101 : 203) ||
+                    ie!==((!other && failure) ? 2 : 0)) $fatal(1,"held I response");
+                tick();
+            end
+            ready=1; tick(); req=1; addr=BASE+64; #1;
+            if (iv || im!==(failure!=0)) $fatal(1,"I install or duplicate");
+        end
+    endtask
+
     integer off, bad, stall;
     initial begin
+        for (bad=0; bad<2; bad=bad+1) begin
+            data_tail(bad);
+            instruction_tail(0,bad);
+            instruction_tail(1,bad);
+        end
+        $display("PASS L1 critical beat, hit under miss, merged tail, stalls and error isolation");
         for (off=0; off<4; off=off+1) begin
             for (bad=-1; bad<4; bad=bad+1) begin
+                load_restart(off,bad);
                 for (stall=0; stall<2; stall=stall+1) begin
                     reset(); ic_fill(off,stall,bad,0);
                     reset(); dc_fill(off,bad,stall);
@@ -202,7 +285,7 @@ module exn_cache_tb;
         if (!im || !iv || iw !== 100) $fatal(1,"wrong conflict victim");
         $display("PASS delayed LRU forwarding across a stalled hit");
         $display("PASS both ways, all offsets and stalled bank outputs");
-        $display("PASS 48 instruction and 40 data refill cases");
+        $display("PASS 48 instruction and 60 data refill cases");
         $finish;
     end
 endmodule

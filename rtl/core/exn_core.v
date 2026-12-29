@@ -151,6 +151,7 @@ module exn_core #(
     wire [31:0] ic_pa, ic_rdata;
     wire [1:0]  ic_resp;
     wire        dc_req_valid, dc_req_ready, dc_write, dc_resp_valid;
+    wire dc_from_lsu, dc_tail_error;
     wire [31:0] dc_pa, dc_wdata, dc_rdata;
     wire [2:0]  dc_size;
     wire [3:0]  dc_wstrb;
@@ -675,7 +676,7 @@ module exn_core #(
             perf_branch_resolved <= ex_transfer && ex_is_ctrl;
             perf_branch_mispred  <= ex_transfer && ex_is_ctrl && ex_mispredict;
 
-            if (ex_valid && (ex_fault == 2'b10))
+            if (dc_tail_error || (ex_valid && ex_fault == 2'b10))
                 bus_fault <= 1'b1;
 
             // LR/SC reservation tracking
@@ -1139,7 +1140,7 @@ module exn_core #(
                                           id_pc[31:1] + (id_is_rvc ? 31'd1 : 31'd2);
 
     exn_bpu #(
-        .INDEX_BITS (8)
+        .INDEX_BITS (8), .ADJACENT (1)
     ) u_bpu (
         .clk           (clk),
         .rst           (rst),
@@ -1155,6 +1156,7 @@ module exn_core #(
         .pending_link  (pending_link),
         .call_in_ex    (ex_valid && ex_is_call),
         .pred2_pc_hw   (bpu2_pc),
+        .first_compressed(live_fetch_out_is_rvc),
         .pred2_taken   (bpu2_taken),
         .pred2_target  (bpu2_target),
         .upd_pc_hw     (ex2_branch ? ex2_pc[31:1] : ex_pc[31:1]),
@@ -1210,6 +1212,7 @@ module exn_core #(
         .lsu_page_fault (mmu_lsu_pf),
         .lsu_fault_ack  (mem_trap_take),
         .dc_req_valid   (dc_req_valid),
+        .dc_from_lsu    (dc_from_lsu),
         .dc_req_ready   (dc_req_ready),
         .dc_write       (dc_write),
         .dc_pa          (dc_pa),
@@ -1257,7 +1260,8 @@ module exn_core #(
         .clk               (clk),
         .rst               (rst),
         .cpu_req_valid     (dc_req_valid),
-        .fast_load         (lsu_req_ready && mem_phase == MEM_REQ && mem_read),
+        .fast_load         (dc_from_lsu && mem_phase == MEM_REQ && mem_read && !mem_is_lr),
+        .tail_error        (dc_tail_error),
         .fast_hit          (fast_hit),
         .fast_data         (fast_data),
         .cpu_req_ready     (dc_req_ready),

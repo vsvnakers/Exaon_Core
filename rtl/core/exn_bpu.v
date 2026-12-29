@@ -1,5 +1,6 @@
 module exn_bpu #(
-    parameter INDEX_BITS = 5
+    parameter INDEX_BITS = 5,
+    parameter ADJACENT = 0
 )(
     input         clk,
     input         rst,
@@ -13,6 +14,7 @@ module exn_bpu #(
     output [31:0] pred_target,
 
     input  [30:0] pred2_pc_hw,
+    input         first_compressed,
     output        pred2_taken,
     output [31:0] pred2_target,
 
@@ -52,6 +54,7 @@ module exn_bpu #(
     reg [2:0]  ras_cnt;
 
     wire [INDEX_BITS-1:0] pred_idx = pred_pc_hw[INDEX_BITS-1:0] ^ pred_pc_hw[2*INDEX_BITS-1:INDEX_BITS];
+    wire [INDEX_BITS-1:0] idx2 = pred2_pc_hw[INDEX_BITS-1:0] ^ pred2_pc_hw[2*INDEX_BITS-1:INDEX_BITS];
     wire [INDEX_BITS-1:0] upd_idx = upd_pc_hw[INDEX_BITS-1:0] ^ upd_pc_hw[2*INDEX_BITS-1:INDEX_BITS];
     wire [TAG_BITS-1:0] upd_tag = upd_pc_hw[INDEX_BITS+:TAG_BITS];
     wire [J_BITS-1:0] j_write = upd_pc_hw[J_BITS-1:0] ^ upd_pc_hw[J_SHIFT+:J_BITS];
@@ -61,11 +64,76 @@ module exn_bpu #(
     // Only an accepted transfer mutates the stack, even during a stall.
     wire [30:0] ras_top_hw    = call_pending ? pending_link : call_in_ex ? upd_ret_hw : ras[ras_tos];
 
+    // The second direct target is PC0 + length0 + delta2. Compress the
+    // three addends into two before the carry chain. PC2 is still used for
+    // the lookup and its registered instruction address.
+    function [30:0] direct_target;
+        input [30:0] base, delta, length;
+        reg [30:0] sum;
+        reg [29:0] carry;
+        begin
+            sum = base ^ delta ^ length;
+            carry = (base[29:0] & delta[29:0]) |
+                    (length[29:0] & (base[29:0] | delta[29:0]));
+            direct_target = sum + {carry,1'b0};
+        end
+    endfunction
+
+    // Small tagged local-history component. Train on resolved conditional
+    // branches only. Cache the next direction at update time to keep the
+    // history -> pattern table lookup off the fetch path.
+    localparam LOCAL_BITS = 5;
+    localparam LOCAL_N = 1 << LOCAL_BITS;
+    reg [LOCAL_N-1:0] local_valid;
+    reg [7:0] local_tag [0:LOCAL_N-1];
+    reg [1:0] history [0:LOCAL_N-1];
+    reg [7:0] patterns [0:LOCAL_N-1];
+    reg [1:0] chooser [0:LOCAL_N-1];
+    reg [LOCAL_N-1:0] local_taken;
+    wire [LOCAL_BITS-1:0] lu = upd_idx[LOCAL_BITS-1:0];
+    wire [LOCAL_BITS-1:0] la = pred_idx[LOCAL_BITS-1:0];
+    wire [LOCAL_BITS-1:0] lb = idx2[LOCAL_BITS-1:0];
+    wire base_resident = valid[upd_idx] && tag[upd_idx] == upd_tag;
+    wire base_dir = base_resident ? bht[upd_idx][1] : upd_backward;
+    wire [1:0] hist = history[lu];
+    wire [1:0] next_hist = {hist[0],upd_taken};
+    wire [1:0] old_counter = patterns[lu][{hist,1'b0}+:2];
+    function [1:0] train;
+        input [1:0] old;
+        input outcome;
+        begin
+            train = outcome ? (old == 3 ? old : old + 2'd1) :
+                              (old == 0 ? old : old - 2'd1);
+        end
+    endfunction
+    wire [1:0] new_counter = train(old_counter, upd_taken);
+    wire [1:0] new_choice = old_counter[1] == base_dir ? chooser[lu] :
+                            train(chooser[lu], old_counter[1] == upd_taken);
+    always @(posedge clk) begin
+        if (rst || flush) local_valid <= 0;
+        else if (upd_valid && upd_is_ctrl && upd_is_cond) begin
+            if (local_valid[lu] && local_tag[lu] == upd_pc_hw[LOCAL_BITS+:8]) begin
+                history[lu] <= next_hist;
+                patterns[lu][{hist,1'b0}+:2] <= new_counter;
+                chooser[lu] <= new_choice;
+                local_taken[lu] <= next_hist == hist ? new_counter[1] :
+                                   patterns[lu][{next_hist,1'b1}];
+            end else if (base_dir != upd_taken) begin
+                local_valid[lu] <= 1;
+                local_tag[lu] <= upd_pc_hw[LOCAL_BITS+:8];
+                history[lu] <= {upd_backward,upd_taken};
+                patterns[lu] <= upd_backward ? 8'haa : 8'h55;
+                chooser[lu] <= 1;
+                local_taken[lu] <= upd_backward;
+            end
+        end
+    end
+
     // Decode direct jumps even on a cold BTB. For conditional misses use
     // backward-taken / forward-not-taken until a target has been learned.
     function [32:0] predict;
         input [31:0] inst;
-        input [30:0] pc;
+        input [30:0] pc, length;
         input hit, taken;
         input jump_hit;
         input [30:0] target;
@@ -86,20 +154,23 @@ module exn_bpu #(
             else
                 predict = {inst[6:0] == 7'h6f ||
                            (inst[6:0] == 7'h63 && (hit ? taken : inst[31])),
-                           pc + delta, 1'b0};
+                           direct_target(pc, delta, length), 1'b0};
         end
     endfunction
-    wire [INDEX_BITS-1:0] idx2 = pred2_pc_hw[INDEX_BITS-1:0] ^ pred2_pc_hw[2*INDEX_BITS-1:INDEX_BITS];
     wire [J_BITS-1:0] j1 = pred_pc_hw[J_BITS-1:0] ^ pred_pc_hw[J_SHIFT+:J_BITS];
     wire [J_BITS-1:0] j2 = pred2_pc_hw[J_BITS-1:0] ^ pred2_pc_hw[J_SHIFT+:J_BITS];
     wire hit1 = valid[pred_idx] && tag[pred_idx] == pred_pc_hw[INDEX_BITS+:TAG_BITS];
     wire hit2 = valid[idx2] && tag[idx2] == pred2_pc_hw[INDEX_BITS+:TAG_BITS];
     wire j_hit1 = jump_valid[j1] && jump_tag[j1] == pred_pc_hw[30:J_BITS];
     wire j_hit2 = jump_valid[j2] && jump_tag[j2] == pred2_pc_hw[30:J_BITS];
-    wire [32:0] prediction = predict(pred_inst, pred_pc_hw, hit1,
-        bht[pred_idx][1], j_hit1, jump_target[j1], ras_has_entry, ras_top_hw);
-    wire [32:0] prediction2 = predict(pred2_inst, pred2_pc_hw, hit2,
-        bht[idx2][1], j_hit2, jump_target[j2], ras_has_entry, ras_top_hw);
+    wire use_a = local_valid[la] && local_tag[la] == pred_pc_hw[LOCAL_BITS+:8] && chooser[la][1];
+    wire use_b = local_valid[lb] && local_tag[lb] == pred2_pc_hw[LOCAL_BITS+:8] && chooser[lb][1];
+    wire [30:0] first_len = first_compressed ? 31'd1 : 31'd2;
+    wire [32:0] prediction = predict(pred_inst, pred_pc_hw, 31'd0, hit1 || use_a,
+        use_a ? local_taken[la] : bht[pred_idx][1], j_hit1, jump_target[j1], ras_has_entry, ras_top_hw);
+    wire [32:0] prediction2 = predict(pred2_inst, ADJACENT != 0 ? pred_pc_hw : pred2_pc_hw,
+        ADJACENT != 0 ? first_len : 31'd0, hit2 || use_b,
+        use_b ? local_taken[lb] : bht[idx2][1], j_hit2, jump_target[j2], ras_has_entry, ras_top_hw);
 
     assign {pred_taken, pred_target} = prediction;
     assign {pred2_taken, pred2_target} = prediction2;
@@ -129,7 +200,7 @@ module exn_bpu #(
             ras_cnt   <= 3'd0;
         end else if (upd_valid && upd_is_ctrl) begin
             if (upd_is_cond) begin
-                if (valid[upd_idx] && tag[upd_idx] == upd_tag)
+                if (base_resident)
                     bht[upd_idx] <= upd_taken ? bht_inc : bht_dec;
                 else if (upd_taken != upd_backward) begin
                     bht[upd_idx] <= upd_taken ? 2'b10 : 2'b01;

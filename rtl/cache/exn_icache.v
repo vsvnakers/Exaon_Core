@@ -38,6 +38,9 @@ module exn_icache #(
     reg hit_way, hit_odd, held_miss;
     reg        hit_wide;
     reg [1:0]  hit_resp;
+    // One line MSHR. Once the first pair retires the response lane can
+    // serve an independent hit or merge a request for the remaining pair.
+    reg under_valid;
     reg [31:2] pending_addr;
     reg        pending_fill, pair_sent, pair_held, kill_fill;
     reg        pending_burst;
@@ -83,7 +86,8 @@ module exn_icache #(
     // Update LRU from the registered response, forwarding to a same-set
     // miss accepted in that cycle. A held refill is not a new cache hit.
     reg [INDEX_BITS-1:0] hit_set;
-    wire touch = state == HIT_RESP && !held_miss && cpu_resp_ready;
+    wire responding = state == HIT_RESP || under_valid;
+    wire touch = responding && !held_miss && cpu_resp_ready;
     wire replace_way = touch && hit_set == req_set ? ~hit_way : lru[req_set];
     wire victim_way = !valid0[req_set] ? 1'b0 : (!valid1[req_set] ? 1'b1 : replace_way);
 
@@ -95,10 +99,19 @@ module exn_icache #(
     wire [TAG_BITS-1:0]   inv_tag   = invalidate_addr[31:INDEX_BITS+4];
 
     wire can_accept = (state == IDLE) || ((state == HIT_RESP) && cpu_resp_ready);
+    wire tail_open = state == MISS_WAIT && pair_sent && !under_valid;
+    wire under_hit = tail_open && (pending_way ? hit0 : hit1);
+    // Skip a killed fill and a word that has already passed. On the last
+    // beat a new requester must retry the installed line next cycle.
+    wire merge = tail_open && !kill_fill && !flush && !invalidate &&
+                 pending_error == 0 && pending_addr[31:4] == cpu_addr[31:4] &&
+                 req_word[1] && beat_index <= req_word && !(mem_resp_valid && mem_resp_last);
+    wire take_under = under_hit && cpu_req_valid;
+    wire take_merge = merge && cpu_req_valid;
     // Split each way by word parity. Offset 1 reads odd row 0 and
     // even row 1, so the second word never needs a second RAM port.
     // Offset 3 suppresses the even read and returns a single word.
-    wire read_pair = can_accept && cpu_req_valid;
+    wire read_pair = (can_accept || under_hit) && cpu_req_valid;
     wire fill_write = state == MISS_WAIT && mem_resp_valid && pending_fill && mem_resp == 0;
     wire [INDEX_BITS:0] fill_row = {fill_set, beat_index[1]};
     wire [INDEX_BITS:0] even_row = {req_set, |req_word};
@@ -128,26 +141,27 @@ module exn_icache #(
     assign mem_req_valid  = can_accept && cpu_req_valid && !hit;
     assign mem_addr       = burstable(cpu_addr[31:28]) ? {cpu_addr[31:4], 4'b0} : cpu_addr;
     assign mem_len        = burstable(cpu_addr[31:28]) ? 8'd3 : 8'd0;
-    assign cpu_req_ready  = can_accept && (hit || mem_req_ready);
+    assign cpu_req_ready  = (can_accept && (hit || mem_req_ready)) || under_hit || merge;
     // Restart fetch as soon as both requested words have arrived. Later
     // beats only prefetch the tail of the same line. Keep draining the bus.
     wire pair_now = pending_fill && !pending_addr[3] && mem_resp_valid &&
                     (beat_index == pending_addr[3:2] + 2'd1) && miss_resp == 0;
     wire last = mem_resp_valid && mem_resp_last;
-    assign cpu_resp_valid = (state == HIT_RESP) ||
+    assign cpu_resp_valid = responding ||
                             (state == MISS_WAIT && !pair_sent && (pair_held || pair_now || last));
-    assign cpu_rdata      = (state == HIT_RESP) ? first_word : miss_word;
+    assign cpu_rdata      = responding ? first_word : miss_word;
     // Return adjacent pairs within the same line and translation.
     // AXI refills remain four 32-bit beats. Beat 3 may bypass the fill RAM.
     wire [31:0] miss_next = (pair_now || pending_addr[3]) ? mem_rdata : pending_next;
     wire miss_wide = pending_fill && pending_addr[3:2] != 2'd3;
-    assign cpu_next_word = state == HIT_RESP ? second_word : miss_next;
-    assign cpu_wide = state == HIT_RESP ? hit_wide : miss_wide;
-    assign cpu_resp       = (state == HIT_RESP) ? hit_resp : pair_held ? 2'b00 : miss_resp;
+    assign cpu_next_word = responding ? second_word : miss_next;
+    assign cpu_wide = responding ? hit_wide : miss_wide;
+    assign cpu_resp       = responding ? hit_resp : pair_held ? 2'b00 : miss_resp;
     wire cancel_fill = flush || (invalidate && invalidate_addr[31:4] == pending_addr[31:4]);
 
     always @(posedge clk) begin
         if (rst) begin
+            under_valid   <= 0;
             state         <= IDLE;
             valid0        <= {SETS{1'b0}};
             valid1        <= {SETS{1'b0}};
@@ -188,6 +202,17 @@ module exn_icache #(
                 end
             end
 
+            if (under_valid && cpu_resp_ready) under_valid <= 0;
+            if (take_under) begin
+                under_valid <= 1;
+                hit_resp <= 0;
+                perf_hit <= 1;
+            end
+            if (take_merge) begin
+                pending_addr[3:2] <= req_word;
+                pair_sent <= 0;
+                perf_hit <= 1;
+            end
             if (touch) lru[hit_set] <= ~hit_way;
             if (cpu_req_valid && cpu_req_ready && hit) begin
                 hit_set <= req_set;
@@ -237,7 +262,7 @@ module exn_icache #(
 
                 MISS_WAIT: if (mem_resp_valid) begin
                     if (beat_index == pending_addr[3:2] + 2'd1) pending_next <= mem_rdata;
-                    if (pending_burst && (beat_index == pending_addr[3:2]))
+                    if (pending_burst && beat_index == (take_merge ? req_word : pending_addr[3:2]))
                         pending_word <= mem_rdata;
                     if (mem_resp != 2'b00)
                         pending_error <= mem_resp;
@@ -258,7 +283,12 @@ module exn_icache #(
                             else valid0[fill_set] <= 1'b0;
                         end
 
-                        if (pair_sent || cpu_resp_ready) begin
+                        if (take_under || (under_valid && !cpu_resp_ready)) begin
+                            // Transfer ownership of the held bank response to
+                            // HIT_RESP while releasing the line MSHR.
+                            under_valid <= 0;
+                            state <= HIT_RESP;
+                        end else if (pair_sent || cpu_resp_ready) begin
                             state <= IDLE;
                         end else begin
                             held_miss <= 1'b1;

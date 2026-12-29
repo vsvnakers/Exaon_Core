@@ -8,7 +8,7 @@
 
 Exaon Core is a synthesizable **RV32IMAC + Zicsr + Zifencei** asymmetric dual-issue processor core and minimal Linux-capable SoC with an AXI4 master interface, written in pure Verilog-2001/2005 (`exn_*`). It supports **M/S/U privilege modes**, an **Sv32 MMU** with hardware page-table walking, **CLINT**, **SiFive PLIC**, and **NS16550A UART**, and serves as the scalar compute and control core for an extensible heterogeneous SoC platform.
 
-[Core snapshots and dev workflow](docs/versions.md) · [中文上手与优化指南](docs/guide-zh.md) · [Pipeline and hazards](docs/architecture.md) · [Front end vs P1](flows/compare/FRONTEND.md) · [P1 measurements](flows/compare/EIGHT.md) · [Earlier results](flows/compare/RESULTS.md) · [Compiler setup](flows/verilator/README.md)
+[Core snapshots and dev workflow](docs/versions.md) · [中文上手与优化指南](docs/guide-zh.md) · [Pipeline and hazards](docs/architecture.md) · [Front end vs P1](flows/compare/HYBRID.md) · [P1 measurements](flows/compare/EIGHT.md) · [Earlier results](flows/compare/RESULTS.md) · [Compiler setup](flows/verilator/README.md)
 
 The eight-stage core can retire two instructions in order. The older slot handles any supported instruction. The younger slot accepts independent integer operations or a conditional branch. Software uses the standard RV32 ILP32 ABI. Zba/Zbb is an optional build configuration.
 
@@ -28,7 +28,7 @@ The optional [SystemVerilog wrapper](flows/soc/README.md) adds a 4×2 AXI interc
 
 - **ISA & Privilege**: **RV32IMAC + Zicsr + Zifencei** with **M/S/U privilege modes**, trap delegation (`medeleg`/`mideleg`), full Supervisor CSRs (`sstatus`/`sie`/`sip`/`stvec`/`sscratch`/`sepc`/`scause`/`stval`/`satp`), PMP (`pmpcfg0`/`pmpaddr0..3`), `SRET`, `SFENCE.VMA`, `WFI`, and 64-bit `mcycle`/`minstret`/`time` counters
 - **8-Stage Pipeline**: In-order `IF -> PD -> ID -> EX -> MEM -> MR -> WB -> COMMIT` pipeline with full EX/MEM/MR/WB forwarding, 8-halfword `exn_ifetch` prefetch queue + RV32C 16-bit decompressor (`exn_rvc_dec`), and atomic `LR.W`/`SC.W`/`AMO*.W` RMW execution (`exn_amo_alu`)
-- **Branch Prediction**: `exn_bpu` with a 256-entry tagged direction table, 32-entry indirect BTB, 4-entry RAS, and same-cycle predicted-taken fetch redirect
+- **Branch Prediction**: `exn_bpu` with a 256-entry tagged direction table, 32-entry local history predictor, 32-entry indirect BTB, 4-entry RAS, and same-cycle predicted-taken fetch redirect
 - **Multiply / Divide**: A stage-indexed scoreboard tracks pending writes. The core accepts independent multiplies on consecutive cycles and forwards load and multiply results from MR to EX. Division uses a blocking 16-iteration radix-4 divider.
 - **Sv32 MMU**: `exn_mmu` with 16-entry fully-associative ITLB and 16-entry DTLB, 0-cycle hit pass-through, 4KB/4MB megapage 2-level hardware PTW walking coherently through L1D, and `SUM`/`MXR`/`MPRV`/`A`/`D` checks
 - **Caches**: 2-way set-associative 16B-line L1 I-cache (`exn_icache`) with store snooping and 2-way Write-Back / Write-Allocate L1 D-cache (`exn_dcache`) with uncached MMIO bypass and `FENCE`/`FENCE.I` dirty flush
@@ -172,7 +172,7 @@ Run `make compare` for paired CoreMark and Embench-IoT simulations. A normal Git
 
 ## Dual issue
 
-The older slot supports the full ISA. The younger slot executes integer ALU instructions and conditional branches. Both slots optionally support Zba and Zbb with `-DEXN_ZBA_ZBB`. See the [cycle, area and timing measurements](flows/compare/FRONTEND.md).
+The older slot supports the full ISA. The younger slot executes integer ALU instructions and conditional branches. Both slots optionally support Zba and Zbb with `-DEXN_ZBA_ZBB`. See the [cycle, area and timing measurements](flows/compare/HYBRID.md).
 
 Run `make pairing` to profile both retirement slots and replay adjacent instruction pairs against the archived scalar timeline. See the [model, constraints and measured baseline](flows/pairing/README.md). This target uses the optional comparison dependencies.
 

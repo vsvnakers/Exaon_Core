@@ -8,6 +8,7 @@ module exn_dcache #(
     // atomic reads use the ordinary registered response instead.
     input         fast_load,
     output        fast_hit,
+    output        tail_error,
     output [31:0] fast_data,
     input         cpu_req_valid,
     output        cpu_req_ready,
@@ -70,7 +71,8 @@ module exn_dcache #(
                      S_UC_WR_RESP = 4'd10,
                      S_RESP       = 4'd11,
                      S_FLUSH_SCAN = 4'd12,
-                     S_READ_HIT   = 4'd13;
+                     S_READ_HIT   = 4'd13,
+                     S_TAIL       = 4'd14;
 
     reg [3:0] state;
 
@@ -81,6 +83,9 @@ module exn_dcache #(
     reg [TAG_BITS-1:0] tag1  [0:SETS-1];
     reg                read_way;
 
+    // One MSHR. Keep ownership of the victim until the last beat, even
+    // after returning a normal load. PTW, LR/SC, AMO and stores serialize.
+    reg p_early;
     // Pending transaction context
     reg [31:0]         p_addr;
     reg                p_write;
@@ -147,20 +152,30 @@ module exn_dcache #(
     // Prime beat zero with AW. Only advance the bank on an accepted W,
     // keeping its output stable across any downstream stalls.
     wire access = cpu_req_valid && cpu_req_ready && hit;
-    wire filling = state == S_REFILL_DAT && mem_rd_resp_valid;
+    wire tail = state == S_TAIL;
+    wire filling = (state == S_REFILL_DAT || tail) && mem_rd_resp_valid;
+    wire clean_beat = filling && miss_resp == 0 && mem_rd_resp == 0;
+    wire restart = state == S_REFILL_DAT && p_early && clean_beat &&
+                   beat == p_word && !mem_rd_resp_last;
+    // A following load can join the in-flight line on its returning beat,
+    // or read the other single-port bank. Never read a partial victim.
+    wire join_beat = tail && clean_beat && cpu_addr[31:4] == p_addr[31:4] &&
+                     req_word == beat;
+    wire under_hit = tail && (p_way ? hit0 : hit1);
+    assign tail_error = tail && mem_rd_resp_valid && mem_rd_resp != 0;
     wire prime = state == S_WB_REQ && mem_wr_req_ready;
     wire advance = state == S_WB_DATA && mem_wr_wready && beat != 3;
-    wire [SET_BITS+1:0] index = prime ? {p_set,2'd0} :
+    wire [SET_BITS+1:0] saved_index = prime ? {p_set,2'd0} :
                                 advance ? {p_set,beat + 2'd1} :
-                                filling ? {p_set,beat} : req_widx;
+                                {p_set,beat};
     wire [31:0] bank_data [0:1];
     genvar way;
     generate for (way=0;way<2;way=way+1) begin : ways
         wire select_way = access && (way == 0 ? hit0 : hit1);
         wire select_saved = (filling || prime || advance) && p_way == way;
         exn_data_bank #(.ADDR_BITS(SET_BITS+2)) bank(
-            .clk(clk), .en(select_way || select_saved), .addr(index),
-            .we(filling ? 4'hf : select_way && cpu_write ? cpu_wstrb : 4'h0),
+            .clk(clk), .en(select_way || select_saved), .addr(select_saved ? saved_index : req_widx),
+            .we(filling && select_saved ? 4'hf : select_way && cpu_write ? cpu_wstrb : 4'h0),
             .wdata(filling ? refill_word : cpu_wdata), .rdata(bank_data[way]));
     end endgenerate
     wire [31:0] wb_word = bank_data[p_way];
@@ -173,7 +188,7 @@ module exn_dcache #(
                                                   (valid0[flush_set] && dirty0[flush_set]);
     wire                flush_last  = (flush_ptr == {1'b1, {SET_BITS{1'b1}}});
 
-    // Retire a cacheable miss on the last refill beat. Preserve earlier
+    // Blocking accesses retire on the last refill beat. Preserve earlier
     // errors and bypass the final word only when it is the requested word.
     // Uncached transfers retain the registered S_RESP path.
     wire refill_done = state == S_REFILL_DAT && mem_rd_resp_valid && mem_rd_resp_last;
@@ -181,10 +196,12 @@ module exn_dcache #(
     wire [1:0] refill_status = mem_rd_resp != 0 ? mem_rd_resp : miss_resp;
 
     // CPU handshake
-    assign cpu_req_ready  = (state == S_IDLE) && !flush_req;
+    assign cpu_req_ready  = !flush_req && (state == S_IDLE ||
+                            (fast_load && !cpu_write && (under_hit || join_beat)));
+    wire merged = cpu_req_valid && cpu_req_ready && join_beat;
     assign cpu_resp_valid = (access && cpu_write) || (state == S_READ_HIT) ||
-                            (state == S_RESP) || refill_done;
-    assign cpu_rdata      = refill_done ? refill_result :
+                            (state == S_RESP) || refill_done || restart || merged;
+    assign cpu_rdata      = (restart || merged) ? mem_rd_rdata : refill_done ? refill_result :
                             (state == S_RESP) ? miss_rdata : fast_data;
     assign cpu_resp       = refill_done ? refill_status :
                             (state == S_RESP) ? miss_resp : 2'b00;
@@ -213,6 +230,7 @@ module exn_dcache #(
             dirty0       <= {SETS{1'b0}};
             dirty1       <= {SETS{1'b0}};
             lru          <= {SETS{1'b0}};
+            p_early      <= 0;
             p_addr       <= 32'b0;
             p_write      <= 1'b0;
             p_size       <= 3'd0;
@@ -253,6 +271,7 @@ module exn_dcache #(
                                 if (!fast_load) state <= S_READ_HIT;
                             end
                         end else begin
+                            p_early <= fast_load && !cpu_write;
                             p_addr  <= cpu_addr;
                             p_write <= cpu_write;
                             p_size  <= cpu_size;
@@ -329,7 +348,15 @@ module exn_dcache #(
                     end
                 end
 
-                S_REFILL_DAT: begin
+                S_REFILL_DAT, S_TAIL: begin
+                    if (restart) state <= S_TAIL;
+                    if (access || merged) begin
+                        perf_hit <= 1;
+                        if (access) begin
+                            read_way <= hit1;
+                            lru[req_set] <= hit0;
+                        end
+                    end
                     if (mem_rd_resp_valid) begin
                         if (mem_rd_resp != 2'b00)
                             miss_resp <= mem_rd_resp;

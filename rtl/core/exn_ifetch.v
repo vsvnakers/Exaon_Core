@@ -114,7 +114,11 @@ module exn_ifetch #(
     wire [3:0] both_len = first_len + (out2_is_rvc ? 4'd1 : 4'd2);
     wire second_fault = head_is_16 ? (|q_err[1] || (!out2_is_rvc && |q_err[2])) :
                                      (|q_err[2] || (!out2_is_rvc && |q_err[3]));
-    assign bpu2_pc_hw = head_is_16 ? issue_pc[31:1] + 31'd1 : issue_pc[31:1] + 31'd2;
+    // Slot 2 lookup still needs its own PC. Target addition in the BPU
+    // uses the first PC and instruction length in parallel with this path.
+    wire [30:0] pc_after_short = issue_pc[31:1] + 31'd1;
+    wire [30:0] pc_after_long  = issue_pc[31:1] + 31'd2;
+    assign bpu2_pc_hw = head_is_16 ? pc_after_short : pc_after_long;
     wire second_ready = head_ready && !out_pred_taken && !out_rvc_illegal && !has_err0 &&
                         !has_err1 && q_count >= both_len && !second_fault &&
                         !(out2_is_rvc && illegal2);

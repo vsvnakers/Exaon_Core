@@ -11,11 +11,11 @@ root = Path(__file__).resolve().parents[2]
 out = root / "build/soc"
 with (root / "flows/compare/pipeline.csv").open() as f:
     cases = list(csv.DictReader(f))
-with (root / "flows/compare/frontend.csv").open() as f:
+with (root / "flows/compare/hybrid.csv").open() as f:
     current = {c["test"]: c for c in csv.DictReader(f)}
 for c in cases:
     if any(c[k] != current[c["test"]][k] for k in ("sha256", "retired", "crc")):
-        raise ValueError(f"Frontend reference differs from pipeline.csv for {c['test']}")
+        raise ValueError(f"Hybrid reference differs from pipeline.csv for {c['test']}")
 if len(cases) != 20 or len({c["test"] for c in cases}) != 20 or cases[0]["test"] != "coremark":
     raise ValueError("expected 20 reference images")
 

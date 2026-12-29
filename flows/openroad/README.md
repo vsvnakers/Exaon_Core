@@ -65,4 +65,4 @@ bash flows/openroad/retime.sh build/ram4 build/ram4-45 4.5
 bash flows/openroad/retime.sh build/ram8 build/ram8-45 4.5
 ```
 
-Check final setup, hold and TNS before using the clock estimate. This is a placement-based experiment. Each repair run may resize different cells. See [the P1 comparison](../compare/FRONTEND.md).
+Check final setup, hold and TNS before using the clock estimate. This is a placement-based experiment. Each repair run may resize different cells. See [the P1 comparison](../compare/HYBRID.md).

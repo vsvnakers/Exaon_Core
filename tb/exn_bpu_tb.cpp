@@ -30,6 +30,7 @@ static uint32_t branch(uint32_t off) {
 
 int main() {
   Vexn_bpu d;
+  d.first_compressed = 0;
   d.call_pending = 0;
   d.pending_link = 0;
   d.rst = 1;
@@ -135,5 +136,19 @@ int main() {
   d.pred2_inst = branch(8);
   tick(d);
   expect(!d.pred_taken && !d.pred2_taken, "flush both tables");
+  d.flush = 0;
+  d.pred_inst = d.pred2_inst = branch(8);
+  d.upd_pc_hw = d.pred_pc_hw = d.pred2_pc_hw = 0x17;
+  for (int i = 0; i < 40; ++i) {
+    d.upd_taken = !(i & 1);
+    d.eval();
+    if (i >= 16)
+      expect(d.pred_taken == d.upd_taken && d.pred2_taken == d.upd_taken,
+             "local history learns alternating outcomes on both ports");
+    tick(d);
+  }
+  d.flush = 1;
+  tick(d);
+  expect(!d.pred_taken && !d.pred2_taken, "clear local choice on flush");
   std::puts("PASS exn_bpu: cold targets, alias isolation, training, RAS and flush");
 }

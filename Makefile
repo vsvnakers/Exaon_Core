@@ -128,6 +128,9 @@ test-cache:
 	iverilog -g2012 -s exn_ifetch_tb -o "$(BUILD_DIR)/ifetch_tb" \
 		rtl/core/exn_rvc_dec.v rtl/core/exn_ifetch.v tb/exn_ifetch_tb.sv
 	vvp "$(BUILD_DIR)/ifetch_tb"
+	iverilog -g2012 -s exn_slot2_target_tb -o "$(BUILD_DIR)/slot2_tb" \
+		rtl/core/exn_bpu.v tb/exn_slot2_target_tb.sv
+	vvp "$(BUILD_DIR)/slot2_tb"
 	iverilog -g2012 -s exn_data_bank_tb -o "$(BUILD_DIR)/data_bank_tb" \
 		flows/openroad/dcache_bank.v tb/exn_data_bank_tb.sv
 	vvp "$(BUILD_DIR)/data_bank_tb"

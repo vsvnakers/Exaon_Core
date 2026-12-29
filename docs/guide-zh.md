@@ -78,7 +78,7 @@ bash flows/compare/peers/run.sh  # 可选，自动拉取 Ibex、CV32E40P、CV32E
 
 ## 当前前端与 P1 的差异
 
-[前端复测](../flows/compare/FRONTEND.md)保持八级双发射，分开存放条件分支方向和间接跳转目标。I/D 各 4 KiB 时，20 个程序的误预测总数减少 10.16%，Embench 同频吞吐量提升 0.72%。
+[上一版](../flows/compare/FRONTEND.md)分开存放条件分支方向和间接跳转目标。[新版](../flows/compare/HYBRID.md)并行计算第二槽目标，增加局部历史预测，允许 L1 回填期间处理部分后续请求。I/D 各 4 KiB 时，Embench 同频吞吐量比上一版提高 2.49%，比 P1 提高 3.23%。
 
 ## 为什么流水线多了两级，面积反而少了一半？
 
