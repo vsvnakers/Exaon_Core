@@ -265,6 +265,17 @@ module exn_core #(
     wire [4:0] ex_rd      = ex_inst[11:7];
     // Form dependency metadata in PD, including for a future promotion
     // from the younger slot. The scoreboard itself remains live in ID.
+`ifdef EXN_VECTOR
+    localparam HAS_VECTOR = 1'b1;
+`else
+    localparam HAS_VECTOR = 1'b0;
+`endif
+    function vector_opcode;
+        input [6:0] op;
+        begin
+            vector_opcode = HAS_VECTOR && (op == 7'h57 || op == 7'h07 || op == 7'h27);
+        end
+    endfunction
     function [3:0] predecode;
         input [31:0] inst;
         reg [6:0] op;
@@ -276,14 +287,22 @@ module exn_core #(
                   (op == 7'h73 && inst[14:12] != 0 && !inst[14]);
             rs2 = op == 7'h33 || op == 7'h23 || op == 7'h63 ||
                   (op == 7'h2f && inst[31:27] != 5'b00010);
-            serial = op == 7'h73 || op == 7'h0f;
+            if (vector_opcode(op)) begin
+                rs1 = 1;
+                rs2 = inst[31:25] == 7'h40 && inst[14:12] == 7;
+            end
+            serial = vector_opcode(op) || op == 7'h73 || op == 7'h0f;
             predecode = {legal_encoding(inst), serial, rs1, rs2};
         end
     endfunction
     wire [3:0] pd_info = predecode(pd_inst);
     wire [3:0] pd2_info = predecode(pd2_inst);
     reg id_serial, id_uses_rs1, id_uses_rs2, id2_serial, use3, use4;
-    wire ex_serial   = (ex_inst[6:0] == 7'h73) || (ex_inst[6:0] == 7'h0f);
+    // Vector operations drain older scalar instructions and hold EX. No
+    // scalar request can share the LSU until the last response is consumed.
+    wire ex_vec = vector_opcode(ex_inst[6:0]);
+    wire v_cfg = ex_vec && ex_inst[14:12] == 7;
+    wire ex_serial   = ex_vec || (ex_inst[6:0] == 7'h73) || (ex_inst[6:0] == 7'h0f);
     wire serial_busy = (ex_valid && ex_serial) || (mem_valid && mem_serial_q) ||
                        (mr_valid && mr_serial_q) || (wb_valid && wb_serial_q) || (commit_valid && commit_serial);
 
@@ -342,10 +361,24 @@ module exn_core #(
                                mem_lsu_hit_now || mem_lsu_wait_done || mem_amo_wr_done);
     wire mem_ready          = !mem_valid || mem_transfer;
 
+`ifdef EXN_VECTOR
+    wire v_legal, v_done, v_req, v_wait, v_store, v_enabled;
+    wire [4:0] v_vl;
+    wire [3:0] v_fault, v_index, v_start, v_strb;
+    wire [31:0] v_type, v_addr, v_wdata;
+    wire [2:0] v_size;
+`else
+    wire v_legal = 0, v_done = 0, v_req = 0, v_wait = 0, v_store = 0;
+    wire [4:0] v_vl = 0;
+    wire [3:0] v_fault = 0, v_strb = 0;
+    wire [31:0] v_addr = 0, v_wdata = 0;
+    wire [2:0] v_size = 0;
+`endif
+    wire v_store_fire = v_req && v_store && lsu_req_ready;
     wire ex_mul = ex_mext && !ex_inst[14];
     wire ex_div = ex_mext &&  ex_inst[14];
     wire div_start = ex_valid && ex_div && !ex_exception && !mem_page_fault && !div_started;
-    wire ex_ready_value     = (!ex_div || div_ready || div_done) && (!ex_fence || fence_done);
+    wire ex_ready_value     = (!ex_vec || v_done) && (!ex_div || div_ready || div_done) && (!ex_fence || fence_done);
     wire ex_transfer        = ex_valid && !ex_exception && ex_ready_value && mem_ready &&
                               (!ex_serial || !fetch_pending);
     wire ex_actual_taken    = ex2_branch ? ex2_taken : ex_branch_taken || ex_jump;
@@ -393,7 +426,7 @@ module exn_core #(
                                   (ex_sfence_vma && ((cur_priv == 2'b00) || ((cur_priv == 2'b01) && mstatus_tvm))) ||
                                   (ex_wfi && ((cur_priv == 2'b00) || ((cur_priv == 2'b01) && mstatus_tw)));
     wire       ex_illegal       = !ex_inst_pf && (
-                                    ex_rvc_illegal || !(legal_encoding(ex_inst) || zb_ex) || ex_priv_illegal ||
+                                    ex_rvc_illegal || !(legal_encoding(ex_inst) || zb_ex || (v_legal && ex_fault == 0)) || ex_priv_illegal ||
                                     (ex_csr && (!csr_valid ||
                                      ((ex_inst[31:30] == 2'b11) && csr_write_intent)))
                                   );
@@ -403,14 +436,14 @@ module exn_core #(
                                        ((ex_size == 3'd2) && (ex_addr_low != 2'b00)))) ||
                                     (ex_amo && (ex_rs1[1:0] != 2'b00))
                                   );
-    assign ex_exception = ex_inst_pf || ex_illegal || ex_bad_data || ex_ecall;
+    assign ex_exception = (|v_fault) || ex_inst_pf || ex_illegal || ex_bad_data || ex_ecall;
     wire [31:0] ecall_cause     = (cur_priv == 2'b11) ? 32'd11 :
                                   (cur_priv == 2'b01) ? 32'd9 : 32'd8;
-    wire [31:0] exception_cause = ex_inst_pf    ? 32'd12 :
+    wire [31:0] exception_cause = |v_fault ? {28'b0,v_fault} : ex_inst_pf    ? 32'd12 :
                                   ex_illegal    ? 32'd2 :
                                   ex_bad_data   ? ((ex_write || (ex_amo && !ex_amo_is_lr)) ? 32'd6 : 32'd4) :
                                                   ecall_cause;
-    wire [31:0] exception_tval  = ex_inst_pf    ? ex_fault_addr :
+    wire [31:0] exception_tval  = |v_fault ? v_addr : ex_inst_pf    ? ex_fault_addr :
                                   ex_illegal    ? ex_raw_inst :
                                   ex_bad_data   ? ex_alu : 32'b0;
 
@@ -680,7 +713,7 @@ module exn_core #(
                 bus_fault <= 1'b1;
 
             // LR/SC reservation tracking
-            if (any_exc_take || irq_take || (ex_transfer && (ex_mret || ex_sret))) begin
+            if (v_store_fire || any_exc_take || irq_take || (ex_transfer && (ex_mret || ex_sret))) begin
                 lr_valid <= 1'b0;
             end else if (mem_valid && mem_is_lr && (mem_lsu_hit_now || mem_lsu_wait_done)) begin
                 lr_valid <= 1'b1;
@@ -792,11 +825,12 @@ module exn_core #(
                     mem_pc       <= ex_pc;
                     mem_inst     <= ex_raw_inst;
                     mem_addr     <= ex_alu;
-                    mem_result   <= (ex_write || ex_amo_is_sc) ? ex_rs2 : ex_result;
+                    mem_result   <= v_cfg ? {27'b0,v_vl} :
+                                    (ex_write || ex_amo_is_sc) ? ex_rs2 : ex_result;
                     mem_amo_src2 <= ex_rs2;
                     mem_amo_op   <= ex_inst[31:27];
                     mem_rd       <= ex_rd;
-                    mem_regwrite <= ex_regwrite;
+                    mem_regwrite <= ex_regwrite || v_cfg;
                     mem_read     <= ex_read || ex_amo_is_lr;
                     mem_write    <= ex_write || ex_amo_is_sc;
                     mem_is_lr    <= ex_amo_is_lr;
@@ -1087,7 +1121,25 @@ module exn_core #(
         .result    (div_result)
     );
 
+`ifdef EXN_VECTOR
+    exn_vector u_vector (
+        .clk(clk), .rst(rst), .valid(ex_valid && ex_vec && ex_fault == 0 && !ex_rvc_illegal),
+        .finish(ex_transfer || ex_trap_take), .enabled(v_enabled),
+        .inst(ex_inst), .rs1(ex_rs1), .rs2(ex_rs2),
+        .vstart(v_start), .vl(v_vl), .vtype(v_type), .legal(v_legal),
+        .done(v_done), .fault(v_fault), .index(v_index),
+        .req(v_req), .waiting(v_wait), .store(v_store),
+        .addr(v_addr), .wdata(v_wdata), .wstrb(v_strb), .size(v_size),
+        .ready(lsu_req_ready), .response(lsu_resp_valid), .page_fault(mmu_lsu_pf),
+        .error(lsu_resp), .rdata(lsu_rdata)
+    );
+`endif
     exn_csr u_csr (
+`ifdef EXN_VECTOR
+        .vector_vl(v_vl), .vector_type(v_type), .vector_enabled(v_enabled),
+        .vector_start(v_start), .vector_restart(|v_fault ? v_index : 4'd0),
+        .vector_update((ex_transfer && ex_vec) || (ex_trap_take && |v_fault)),
+`endif
         .clk             (clk),
         .rst             (rst),
         .csr_addr        (ex_inst[31:20]),
@@ -1197,20 +1249,20 @@ module exn_core #(
         .ic_resp_ready  (ic_resp_ready),
         .ic_rdata       (ic_rdata),
         .ic_resp        (ic_resp),
-        .lsu_req_valid  (mem_dcache_req),
+        .lsu_req_valid  (v_req || mem_dcache_req),
         .lsu_req_ready  (lsu_req_ready),
-        .lsu_write      (mem_dcache_write),
+        .lsu_write      (v_req ? v_store : mem_dcache_write),
         .lsu_is_amo     (mem_amo_active),
-        .lsu_busy_mem   (mem_busy_dcache),
-        .lsu_va         (mem_addr),
-        .lsu_size       (access_size),
-        .lsu_wdata      (mem_dcache_wdata),
-        .lsu_wstrb      (mem_dcache_wstrb),
+        .lsu_busy_mem   (v_wait || mem_busy_dcache),
+        .lsu_va         (v_req ? v_addr : mem_addr),
+        .lsu_size       (v_req ? v_size : access_size),
+        .lsu_wdata      (v_req ? v_wdata : mem_dcache_wdata),
+        .lsu_wstrb      (v_req ? v_strb : mem_dcache_wstrb),
         .lsu_resp_valid (lsu_resp_valid),
         .lsu_rdata      (lsu_rdata),
         .lsu_resp       (lsu_resp),
         .lsu_page_fault (mmu_lsu_pf),
-        .lsu_fault_ack  (mem_trap_take),
+        .lsu_fault_ack  (mem_trap_take || (ex_trap_take && |v_fault)),
         .dc_req_valid   (dc_req_valid),
         .dc_from_lsu    (dc_from_lsu),
         .dc_req_ready   (dc_req_ready),
@@ -1248,7 +1300,7 @@ module exn_core #(
         .mem_rdata       (mem_ifu_rdata),
         .mem_resp        (mem_ifu_resp),
         .flush           (fence_flush),
-        .invalidate      (store_commit_pulse),
+        .invalidate      (store_commit_pulse || v_store_fire),
         .invalidate_addr (dc_pa),
         .perf_hit        (perf_icache_hit),
         .perf_miss       (perf_icache_miss)
@@ -1260,7 +1312,7 @@ module exn_core #(
         .clk               (clk),
         .rst               (rst),
         .cpu_req_valid     (dc_req_valid),
-        .fast_load         (dc_from_lsu && mem_phase == MEM_REQ && mem_read && !mem_is_lr),
+        .fast_load         (!v_req && dc_from_lsu && mem_phase == MEM_REQ && mem_read && !mem_is_lr),
         .tail_error        (dc_tail_error),
         .fast_hit          (fast_hit),
         .fast_data         (fast_data),

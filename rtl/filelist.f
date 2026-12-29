@@ -1,4 +1,5 @@
 rtl/core/exn_alu.v
+rtl/vector/exn_vector.v
 rtl/core/exn_bitmanip.v
 rtl/core/exn_amo_alu.v
 rtl/core/exn_bpu.v

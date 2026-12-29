@@ -1,4 +1,12 @@
 module exn_csr (
+`ifdef EXN_VECTOR
+    input wire [4:0] vector_vl,
+    input wire [31:0] vector_type,
+    input wire vector_update,
+    input wire [3:0] vector_restart,
+    output reg [3:0] vector_start,
+    output wire vector_enabled,
+`endif
     input  wire        clk,
     input  wire        rst,
     input  wire [11:0] csr_addr,
@@ -41,8 +49,13 @@ module exn_csr (
                      PRIV_S = 2'b01,
                      PRIV_M = 2'b11;
 
-    localparam [31:0] MSTATUS_MASK = 32'h007e_19aa; // TSR,TW,TVM,MXR,SUM,MPRV,MPP,SPP,MPIE,SPIE,MIE,SIE
-    localparam [31:0] SSTATUS_MASK = 32'h000c_0122; // MXR,SUM,SPP,SPIE,SIE
+`ifdef EXN_VECTOR
+    localparam [31:0] VS_MASK = 32'h600;
+`else
+    localparam [31:0] VS_MASK = 0;
+`endif
+    localparam [31:0] MSTATUS_MASK = VS_MASK | 32'h007e_19aa; // TSR,TW,TVM,MXR,SUM,MPRV,MPP,SPP,MPIE,SPIE,MIE,SIE
+    localparam [31:0] SSTATUS_MASK = VS_MASK | 32'h000c_0122; // MXR,SUM,SPP,SPIE,SIE
     localparam [31:0] MEDELEG_MASK = 32'h0000_b3ff; // exc 0..9, 12, 13, 15
     localparam [31:0] MIDELEG_MASK = 32'h0000_0222; // SEIP, STIP, SSIP
     localparam [31:0] MIE_MASK     = 32'h0000_0aaa; // MEIE,SEIE,MTIE,STIE,MSIE,SSIE
@@ -120,13 +133,30 @@ module exn_csr (
     wire       tm_ok        = (priv == PRIV_M) || (mcounteren[1] && ((priv == PRIV_S) || scounteren[1]));
     wire       ir_ok        = (priv == PRIV_M) || (mcounteren[2] && ((priv == PRIV_S) || scounteren[2]));
 
+`ifdef EXN_VECTOR
+    assign vector_enabled = |mstatus[10:9];
+    wire [31:0] status_read = mstatus | {&mstatus[10:9],31'b0};
+    always @(posedge clk) begin
+        if (rst) vector_start <= 0;
+        else if (vector_update) vector_start <= vector_restart;
+        else if (csr_we && csr_addr == 12'h008) vector_start <= csr_next[3:0];
+    end
+`else
+    wire [31:0] status_read = mstatus;
+`endif
     reg csr_exists;
     always @(*) begin
         csr_exists = 1'b1;
         csr_rdata  = 32'b0;
         case (csr_addr)
+`ifdef EXN_VECTOR
+            12'h008: begin csr_rdata = {28'b0,vector_start}; csr_exists = vector_enabled; end
+            12'hc20: begin csr_rdata = {27'b0,vector_vl}; csr_exists = vector_enabled; end
+            12'hc21: begin csr_rdata = vector_type; csr_exists = vector_enabled; end
+            12'hc22: begin csr_rdata = 16; csr_exists = vector_enabled; end
+`endif
             // Supervisor CSRs
-            12'h100: csr_rdata = mstatus & SSTATUS_MASK;
+            12'h100: csr_rdata = status_read & (SSTATUS_MASK | 32'h80000000);
             12'h104: csr_rdata = mie & mideleg;
             12'h105: csr_rdata = stvec;
             12'h106: csr_rdata = scounteren;
@@ -139,7 +169,7 @@ module exn_csr (
             12'h180: csr_rdata = satp;
 
             // Machine CSRs
-            12'h300: csr_rdata = mstatus;
+            12'h300: csr_rdata = status_read;
             12'h301: csr_rdata = 32'h4014_1105; // RV32IMAC + S + U
             12'h302: csr_rdata = medeleg;
             12'h303: csr_rdata = mideleg;
@@ -240,6 +270,9 @@ module exn_csr (
             if (|retire_count)
                 minstret <= minstret + {62'd0, retire_count};
 
+`ifdef EXN_VECTOR
+            if (vector_update || (csr_we && csr_addr == 12'h008)) mstatus[10:9] <= 3;
+`endif
             if (take_exception || take_irq) begin
                 if (trap_to_s) begin
                     sepc        <= {epc[31:1], 1'b0};

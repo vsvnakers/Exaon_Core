@@ -49,6 +49,11 @@ CORE_DIR := $(CORE_DIR)_zb
 VFLAGS_CORE += -DEXN_ZBA_ZBB -CFLAGS -DEXN_ZBA_ZBB
 endif
 
+ifeq ($(VECTOR),1)
+CORE_DIR := $(CORE_DIR)_vector
+VFLAGS_CORE += -DEXN_VECTOR -GICACHE_INDEX_BITS=$(DCACHE_INDEX_BITS)
+endif
+
 .PHONY: all lint sim-muldiv sim-core sim-linux wave clean
 
 all: lint sim-muldiv sim-bpu sim-core
@@ -84,7 +89,7 @@ $(PROGRAM_DIR)/%.bin: $(PROGRAM_DIR)/%.elf
 $(PROGRAM_DIR)/%.hex: $(PROGRAM_DIR)/%.bin $(ROOT)/scripts/bin2hex.py
 	python3 $(ROOT)/scripts/bin2hex.py $< $@
 
-$(CORE_DIR)/Vexn_core_tb: $(RTL) $(ROOT)/tb/exn_core_tb.sv $(ROOT)/tb/exn_core_main.cpp $(ROOT)/tb/exn_difftest.hpp
+$(CORE_DIR)/Vexn_core_tb: Makefile $(RTL) $(ROOT)/tb/exn_core_tb.sv $(ROOT)/tb/exn_core_main.cpp $(ROOT)/tb/exn_difftest.hpp
 	@mkdir -p $(CORE_DIR)
 	cd $(ROOT) && $(VERILATOR) $(VFLAGS_CORE) --top-module exn_core_tb -GDCACHE_INDEX_BITS=$(DCACHE_INDEX_BITS) \
 		--Mdir $(CORE_DIR) \
@@ -96,7 +101,7 @@ sim-core: $(CORE_DIR)/Vexn_core_tb $(HEXES:.hex=.elf) $(HEXES:.hex=.bin) $(HEXES
 		for seed in $(SEEDS); do \
 			$(CORE_DIR)/Vexn_core_tb \
 				+HEX=$(PROGRAM_DIR)/$$prog.hex \
-				+SEED=$$seed \
+				+SEED=$$seed $(SIM_ARGS) \
 				+VCD=$(BUILD_DIR)/$${prog}_seed$${seed}.vcd || exit 1; \
 		done; \
 	done

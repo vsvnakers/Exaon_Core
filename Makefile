@@ -242,3 +242,27 @@ test-fpga: fpga-hello
 synth-fpga:
 	@mkdir -p "$(BUILD_DIR)/fpga"
 	$(YOSYS) -q -l "$(BUILD_DIR)/fpga/xc7.log" -p 'read_verilog $(shell cat rtl/filelist.f rtl/fpga/filelist.f); synth_xilinx -family xc7 -top exn_fpga_top -noiopad; check -assert; stat -tech xilinx'
+
+.PHONY: test-vector
+test-vector: test-vector-unit
+	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/vector/off" sim-core \
+		VERILATOR=$(VERILATOR) VECTOR=0 ASM_PROGS=test_vector_off C_PROGS= SEEDS="$(SEEDS)"
+	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/vector" sim-core \
+		VERILATOR=$(VERILATOR) VECTOR=1 ISA_ARCH=rv32imac_zicsr_zve32x_zvl128b \
+		ASM_PROGS="test_vector test_vector_fault" C_PROGS=test_vector_c \
+		SEEDS="$(SEEDS)" SIM_ARGS=+DIFFTEST=0
+
+.PHONY: test-vector-unit
+test-vector-unit:
+	@mkdir -p $(BUILD_DIR)/vector/unit
+	$(VERILATOR) --cc --exe --build -Wall --top-module exn_vector \
+		--Mdir $(abspath $(BUILD_DIR))/vector/unit -CFLAGS "-std=c++17" \
+		rtl/vector/exn_vector.v $(abspath tb/exn_vector_tb.cpp)
+	$(BUILD_DIR)/vector/unit/Vexn_vector
+
+.PHONY: bench-vector
+bench-vector:
+	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/vector" sim-core \
+		VERILATOR=$(VERILATOR) VECTOR=1 ISA_ARCH=rv32imac_zicsr_zve32x_zvl128b \
+		ASM_PROGS=bench_vector C_PROGS= SEEDS="$(SEEDS)" DCACHE_INDEX_BITS=7 \
+		SIM_ARGS="+DIFFTEST=0 +VECTOR_BENCH"

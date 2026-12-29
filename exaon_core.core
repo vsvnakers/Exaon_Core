@@ -6,6 +6,7 @@ filesets:
   rtl:
     files:
       - rtl/core/exn_alu.v
+      - rtl/vector/exn_vector.v
       - rtl/core/exn_bitmanip.v
       - rtl/core/exn_amo_alu.v
       - rtl/core/exn_bpu.v
@@ -44,6 +45,10 @@ filesets:
       - tb/exn_linux_main.cpp: {file_type: cppSource}
 
 parameters:
+  EXN_VECTOR:
+    datatype: bool
+    description: Enable the experimental integer vector subset (not full Zve32x)
+    paramtype: vlogdefine
   RESET_PC:
     datatype: str
     description: Initial fetch PC after reset deassertion (default 32'h8000_0000 in RTL)
@@ -94,6 +99,7 @@ targets:
       - rtl
     toplevel: exn_axi4_top
     parameters:
+      - EXN_VECTOR
       - RESET_PC
       - ICACHE_INDEX_BITS
       - ICACHE_BURST_ENABLE

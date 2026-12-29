@@ -14,6 +14,8 @@ The eight-stage core can retire two instructions in order. The older slot handle
 
 ![Exaon Core SoC & Microarchitecture](docs/assets/exaon_soc_architecture.svg)
 
+The optional [RV32 vector prototype](docs/vector.md) implements a subset of integer vector instructions with four lanes and 128-bit registers. It defaults off and does not advertise V or Zve32x.
+
 ## FPGA integration
 
 The optional [FPGA wrapper](flows/fpga/README.md) exposes a DDR AXI4 master, separate AXI4-Lite masters for a PCIe bridge and peripherals, and fixed-rate 8N1 UART pins. Supply the board clock, DDR and PCIe IP, clock converters and pin constraints. Run `make test-fpga` to simulate the buses and serial echo, or `make fpga-hello` to build a minimal boot image.
@@ -82,6 +84,7 @@ make doctor
 
 # RTL & emulation lint + predictor and mul/div unit tests + 15-program DiffTest + SoC UART/PLIC test
 make test
+make test-vector bench-vector TOOLCHAIN=llvm  # optional vector subset
 make test-zb  # optional Zba/Zbb and disabled-extension traps
 
 # Cache unit tests require Icarus Verilog. L2 is disabled by default.

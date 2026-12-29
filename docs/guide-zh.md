@@ -6,6 +6,7 @@
 
 ## 新 SoC 和 Linux 图形演示
 
+- `make test-vector bench-vector TOOLCHAIN=llvm` 验证[可选整数向量单元](vector.md)，包括跨页恢复及标量和向量乘加对比。
 - `make test-soc` 验证四主设备、双目标交叉互连和 DMA。运行 `make bench-soc` 获取[并发与缓存对照](../flows/soc/README.md)。
 - [Linux 6.6 游戏演示](../sw/linux/demo/README.md)使用 RustSBI 和 Sv32 启动，游戏直接作为用户态 PID 1 运行。运行 `make linux-image` 构建内核，再用 `make play` 启动本机查看器。SoC 默认 I/D 各 8 KiB。用 `make bench-video` 对比[软件绘制和 2D 加速](../flows/video/README.md)。
 - FPGA 用户可先跑 `make test-fpga`，再按[板级接口和启动说明](../flows/fpga/README.md)连接 DDR、PCIe 桥、串口和其他外设。

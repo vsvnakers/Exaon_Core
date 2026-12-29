@@ -15,6 +15,10 @@ case ${1:-} in
     zb) define=-DEXN_ZBA_ZBB ;;
     *) echo "Usage: bash flows/openroad/measure.sh [zb|video|ic-sram|l1-sram]" >&2; exit 2 ;;
 esac
+if [[ ${VECTOR:-0} == 1 ]]; then
+    [[ ${1:-} == l1-sram ]] || { echo "VECTOR=1 requires l1-sram" >&2; exit 2; }
+    define=-DEXN_VECTOR
+fi
 bits=${L1_BITS:-7}
 case "$bits" in 7|8) ;; *) exit 2 ;; esac
 test -s "$rtl/filelist.f"

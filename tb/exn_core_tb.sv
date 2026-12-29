@@ -237,6 +237,42 @@ module exn_core_tb #(
     end
 
     // A product and its original instruction must reach MR together.
+`ifdef EXN_VECTOR
+    // bench_vector.S brackets each warmed kernel with reads of cycle.
+    logic [31:0] kernel_start;
+    logic measure_vector;
+    integer load_cycles, store_cycles, alu_cycles;
+    always @(posedge clk) begin
+        if (!rst_n || (retire_valid && retire_inst == 32'hc0002b73)) begin
+            measure_vector <= rst_n;
+            load_cycles <= 0;
+            store_cycles <= 0;
+            alu_cycles <= 0;
+        end else if (measure_vector) begin
+            if (retire_valid && retire_inst == 32'hc0002bf3)
+                measure_vector <= 0;
+            if (dut.u_core.ex_valid && dut.u_core.ex_vec) begin
+                case (dut.u_core.ex_inst[6:0])
+                    7'h07: load_cycles <= load_cycles + 1;
+                    7'h27: store_cycles <= store_cycles + 1;
+                    default: alu_cycles <= alu_cycles + 1;
+                endcase
+            end
+        end
+    end
+    always @(posedge clk) begin
+        if (rst_n && $test$plusargs("VECTOR_BENCH") && retire_valid &&
+            retire_inst[31:12] == 20'hc0002 && retire_inst[6:0] == 7'h73) begin
+            case (retire_rd)
+                20,22: kernel_start <= retire_wdata;
+                21: $display("scalar_cycles=%0d", retire_wdata - kernel_start);
+                23: $display("vector_cycles=%0d load_ex=%0d store_ex=%0d alu_ex=%0d",
+                             retire_wdata - kernel_start, load_cycles, store_cycles, alu_cycles);
+                default: ;
+            endcase
+        end
+    end
+`endif
     wire mr_is_mul = dut.u_core.mr_valid &&
                      dut.u_core.mr_inst[6:0] == 7'h33 &&
                      dut.u_core.mr_inst[31:25] == 7'h01 && !dut.u_core.mr_inst[14];
