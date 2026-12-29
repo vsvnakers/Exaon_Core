@@ -16,9 +16,9 @@ The six-stage core can retire two instructions in order. The older slot handles 
 
 ## Heterogeneous SoC and graphics demo
 
-The optional [SystemVerilog wrapper](flows/soc/README.md) adds a 4×2 AXI interconnect, DMA, 64 KiB of shared SRAM and configurable L2 and system caches. The GPU and NPU ports have traffic generators in simulation. Run `make test-soc` for correctness and `make bench-soc` for the contention study.
+The optional [SystemVerilog wrapper](flows/soc/README.md) adds a 4×2 AXI interconnect, DMA, 64 KiB of shared SRAM and configurable L2 and system caches. The wrapper defaults to 8 KiB per L1. Its local double-buffered display and 2D engine leave the compute GPU and NPU ports available for external masters. Run `make test-soc` for correctness and `make bench-soc` for the contention study.
 
-[Star Ferry](sw/linux/demo/README.md) runs as a Linux 6.6 userspace program on the simulated RV32 CPU. With the prerequisites installed, run `make linux-image`, then `make linux-demo` for a four-frame check or `make play` for keyboard control.
+[Star Ferry](sw/linux/demo/README.md) runs as a Linux 6.6 userspace program on the simulated RV32 CPU. With the prerequisites installed, run `make linux-image`, then `make linux-demo` for a four-frame check or `make play` for keyboard control. Run `make bench-video` for [software versus 2D GPU performance](flows/video/README.md) and `make test-warp` for the experimental 32-lane load coalescer.
 
 ## Key Features
 

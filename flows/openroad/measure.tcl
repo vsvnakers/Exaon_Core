@@ -12,15 +12,50 @@ proc measure {stage} {
   write_db $stage.odb
 }
 
+set video [file exists video]
+set banks 0
+if {[file exists ic-sram]} {
+    set f [open ic-sram r]
+    set banks [expr {1 << ([gets $f]-5)}]
+    close $f
+    read_liberty $p/lib/fakeram45_256x32.lib
+}
+if {$video} {read_liberty $p/lib/fakeram45_1024x32.lib}
 if {$::env(STAGE) eq "floorplan"} {
     read_lef $p/lef/NangateOpenCellLibrary.tech.lef
     read_lef $p/lef/NangateOpenCellLibrary.macro.mod.lef
     read_liberty $lib
+    if {$video} {read_lef $p/lef/fakeram45_1024x32.lef}
+    if {$banks} {read_lef $p/lef/fakeram45_256x32.lef}
     read_verilog mapped.v
-    link_design exn_axi4_top
+    if {$video} {link_design exn_video} else {link_design exn_axi4_top}
     read_sdc constraint.sdc
-    initialize_floorplan -utilization 45 -aspect_ratio 1 -core_space 2 -site FreePDK45_38x28_10R_NP_162NW_34O
+    set site FreePDK45_38x28_10R_NP_162NW_34O
+    if {$video} {
+        initialize_floorplan -die_area {0 0 536 300} -core_area {2 2 534 298} -site $site
+    } else {
+        initialize_floorplan -utilization 45 -aspect_ratio 1 -core_space 2 -site $site
+    }
     make_tracks
+    if {$banks} {
+        set i 0
+        foreach inst [[ord::get_db_block] getInsts] {
+            if {![[$inst getMaster] isBlock]} {continue}
+            place_macro -macro_name [$inst getName] -location [list [expr {16+106*$i}] 20]
+            incr i
+        }
+        if {$i != $banks} {error "Expected $banks instruction SRAMs"}
+    }
+    if {$video} {
+        set i 0
+        foreach inst [[ord::get_db_block] getInsts] {
+            if {![[$inst getMaster] isBlock]} {continue}
+            set xy [list [expr {10+182*($i%3)}] [expr {10+171*($i/3)}]]
+            place_macro -macro_name [$inst getName] -location $xy
+            incr i
+        }
+        if {$i != 6} {error "Expected six framebuffer SRAMs"}
+    }
     source $p/setRC.tcl
     measure floorplan
     exit

@@ -5,6 +5,7 @@ out=$PWD/build/soc
 mkdir -p "$out"
 case ${1:-p1} in
     boot0) args=(-GBOOT=1 -GL2_BITS=0 -GSLC_BITS=0 -GPREFETCH=0);;
+    boot8) args=(-GBOOT=1 -GL1_BITS=8);;
     boot1) args=(-GBOOT=1);;
     p0) args=(-GL2_BITS=0 -GSLC_BITS=0 -GPREFETCH=0);;
     l2) args=(-GSLC_BITS=0 -GPREFETCH=0);;

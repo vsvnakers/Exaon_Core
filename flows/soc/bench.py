@@ -19,7 +19,7 @@ profiles = [("p0", 0, 1), ("p0", 0, 12), ("p0", 1, 12),
             ("l2", 1, 12), ("caches", 1, 12), ("large", 1, 12),
             ("p0", 3, 12), ("p1", 3, 12), ("p0", 4, 12), ("p1", 4, 12),
             ("p0", 1, 1), ("p1", 0, 1), ("p1", 1, 1)]
-profiles.extend((v, mode, 12) for v in ("boot0", "boot1") for mode in (5, 6, 7, 8))
+profiles.extend((v, mode, 12) for v in ("boot0", "boot1", "boot8") for mode in (5, 6, 7, 8))
 
 
 def run(job):

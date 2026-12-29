@@ -26,7 +26,7 @@ def report(rows):
         idle = (v, 5 if v.startswith("boot") else 0, delay)
         if idle in groups and idle != new:
             compare(new, idle)
-        base = {"boot1": "boot0", "p1": "p0", "wide": "p0", "large": "p0",
+        base = {"boot8": "boot1", "boot1": "boot0", "p1": "p0", "wide": "p0", "large": "p0",
                 "l2": "p0", "caches": "l2"}.get(v)
         if base:
             compare(new, (base, mode, delay))

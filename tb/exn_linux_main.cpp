@@ -7,6 +7,7 @@ using LinuxTop = Vexn_axi4_top;
 #endif
 #include "verilated.h"
 #include <chrono>
+#include <thread>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -55,8 +56,23 @@ int main(int argc, char **argv) {
   std::string trigger_str;
   std::string cmd_str;
   std::string expect_str, display;
+#ifdef EXN_SOC
+  bool live=false;
+  unsigned mode=1, frame_limit=0, frame=0, word=0;
+  std::string capture;
+#else
   constexpr uint32_t fb_base = 0x41000000;
+#endif
   std::vector<uint32_t> pixels(128*80/4);
+  auto publish = [&]() {
+    const auto tmp = display + ".tmp";
+    std::ofstream file(tmp, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(pixels.data()), pixels.size()*4);
+    file.close();
+    if (!file || std::rename(tmp.c_str(), display.c_str())) {
+      std::perror("display"); std::exit(2);
+    }
+  };
   bool trace_traps = false;
   uint32_t bios_addr   = 0x80000000u;
   uint32_t kernel_addr = 0x80400000u;
@@ -77,6 +93,13 @@ int main(int argc, char **argv) {
     else if (arg == "--cmd" && i + 1 < argc)         cmd_str     = argv[++i];
     else if (arg == "--expect" && i + 1 < argc)      expect_str  = argv[++i];
     else if (arg == "--max-cycles" && i + 1 < argc)  max_cycles  = std::strtoull(argv[++i], nullptr, 0);
+#ifdef EXN_SOC
+    else if (arg == "--live") live=true;
+    else if (arg == "--software") mode &= ~1u;
+    else if (arg == "--paced") mode |= 2;
+    else if (arg == "--frames" && i+1<argc) frame_limit = std::stoul(argv[++i]);
+    else if (arg == "--capture" && i+1<argc) capture = argv[++i];
+#endif
     else if (arg == "--display" && i + 1 < argc) display = argv[++i];
     else if (arg == "--trace-traps") trace_traps = true;
     else if (arg == "--quiet")                       verbose_stats = false;
@@ -130,6 +153,12 @@ int main(int argc, char **argv) {
     return (addr >= RAM_BASE) && (addr < (RAM_BASE + RAM_SIZE));
   };
 
+#ifdef EXN_SOC
+  dut.keys=0;
+  dut.mode=mode;
+  std::ofstream trace;
+  if (!capture.empty()) trace.open(capture, std::ios::binary);
+#endif
   auto drive_inputs = [&]() {
     dut.m_axi_arready = (!rd_active && !rd_valid_q) ? 1 : 0;
     dut.m_axi_rvalid  = rd_valid_q ? 1 : 0;
@@ -188,13 +217,16 @@ int main(int argc, char **argv) {
         rd_id     = ar_i;
       } else if (rd_active && !rd_valid_q) {
         rd_valid_q = true;
-        if (!display.empty() && rd_addr == fb_base + 0x3004) {
-          std::ifstream keys(display + ".key");
-          unsigned key = 0;
-          keys >> key;
-          rd_data_q = key;
-          rd_resp_q = 0;
-        } else if (in_ram(rd_addr)) {
+#ifndef EXN_SOC
+        // Keep the standalone Verilog CPU simulator's software-only device.
+        if (!display.empty() && (rd_addr == fb_base+0x3004 || rd_addr == fb_base+0x3008)) {
+          unsigned key=0;
+          if (rd_addr == fb_base+0x3004) std::ifstream(display+".key") >> key;
+          rd_data_q=key;
+          rd_resp_q=0;
+        } else
+#endif
+        if (in_ram(rd_addr)) {
           rd_data_q = ram[(rd_addr - RAM_BASE) >> 2];
           rd_resp_q = 0u;
         } else if ((rd_addr & ~0xfffu) == FINISHER_ADDR) {
@@ -224,19 +256,14 @@ int main(int argc, char **argv) {
         wr_resp_q = 0u;
       }
       if (w_hs) {
-        if (!display.empty() && aw_addr_q - fb_base < pixels.size()*4 && w_s == 15) {
-          pixels[(aw_addr_q - fb_base)/4] = w_d;
-        } else if (!display.empty() && aw_addr_q == fb_base + 0x3000 && w_s == 15) {
-          // Publish a complete RGB332 frame atomically to the host viewer.
-          const auto tmp = display + ".tmp";
-          std::ofstream file(tmp, std::ios::binary);
-          file.write(reinterpret_cast<const char*>(pixels.data()), pixels.size()*4);
-          file.close();
-          if (!file || std::rename(tmp.c_str(), display.c_str())) {
-            std::perror("display"); std::exit(2);
-          }
-          if (w_d <= 4) std::fprintf(stderr, "[display] frame %u\n", w_d);
-        } else if (in_ram(aw_addr_q)) {
+#ifndef EXN_SOC
+        if (!display.empty() && aw_addr_q-fb_base < pixels.size()*4 && w_s==15) {
+          pixels[(aw_addr_q-fb_base)/4]=w_d;
+        } else if (!display.empty() && aw_addr_q==fb_base+0x3000 && w_s==15) {
+          publish();
+        } else
+#endif
+        if (in_ram(aw_addr_q)) {
           uint32_t &slot = ram[(aw_addr_q - RAM_BASE) >> 2];
           if (w_s & 1u) slot = (slot & 0xffffff00u) | (w_d & 0x000000ffu);
           if (w_s & 2u) slot = (slot & 0xffff00ffu) | (w_d & 0x0000ff00u);
@@ -294,6 +321,37 @@ int main(int argc, char **argv) {
 
     if (dut.retire_valid)         ++retired;
     if (dut.retire2_valid)        ++retired;
+#ifdef EXN_SOC
+    if (dut.pixel_valid) {
+      if (dut.sof != (word==0) || dut.eol != (word%32==31) ||
+          dut.eof != (word+1==pixels.size())) {
+        std::fprintf(stderr, "invalid raster at %u\n", word);
+        return 2;
+      }
+      pixels[word++]=dut.pixels;
+      if (dut.eof) {
+        ++frame;
+        word=0;
+        if (!capture.empty()) {
+          trace.write(reinterpret_cast<const char*>(pixels.data()), pixels.size()*4);
+          if (!trace) return 2;
+        }
+        if (!display.empty()) {
+          publish();
+          // Only the interactive viewer throttles host time. Benchmarks run freely.
+          if (live) std::this_thread::sleep_for(std::chrono::milliseconds(35));
+          unsigned key=0;
+          std::ifstream(display+".key") >> key;
+          dut.keys=key;
+        }
+        if (frame<=4 || frame_limit || (mode&2))
+          std::fprintf(stderr,"[raster] %u %llu %llu %u %u\n",frame,
+                       (unsigned long long)cycles,(unsigned long long)retired,
+                       dut.commands,dut.work_cycles);
+        if (frame==frame_limit) { expect_hit=true; break; }
+      }
+    }
+#endif
     if (dut.retire_trap) {
       ++traps;
       if (trace_traps && dut.retire_trap_cause != 9 && traps < 10000)

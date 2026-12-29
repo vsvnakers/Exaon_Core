@@ -40,3 +40,18 @@ Inspect `area.rpt` for mapped cell area, `physical.log` for placed and CTS stati
 Use the same input constraints for both versions. After a successful measurement run, pass its output directory to `bash flows/openroad/close.sh build/openroad/<run>`. The script reuses the image digest, database and SDC from that directory. It prints restored setup and hold slack before repairing setup (50 ps margin), legalizing, repairing hold (20 ps margin), legalizing again and recomputing placement RC. Compare restored slack with `physical.log` before using the result.
 
 Raw `cts.*` files remain available. Inspect `close.log`, `closed.rpt` and `closed.min.rpt` for the repaired state. A successful tool exit only means the flow finished. Check both slack signs and total negative slack before claiming closure. Measurements are still pre-route.
+
+## Matched cache and video measurements
+
+```sh
+L1_BITS=7 PPA_DIR="$PWD/build/ram4" bash flows/openroad/measure.sh ic-sram
+bash flows/openroad/close.sh build/ram4
+L1_BITS=8 PPA_DIR="$PWD/build/ram8" bash flows/openroad/measure.sh ic-sram
+bash flows/openroad/close.sh build/ram8
+PPA_DIR="$PWD/build/video-ppa" bash flows/openroad/measure.sh video
+bash flows/openroad/close.sh build/video-ppa
+```
+
+The CPU pair uses the same ABC strash and map script and 5 ns constraint. The `ic-sram` mode replaces the single-port I-cache data banks in a disposable RTL copy with four or eight Nangate45 256×32 FakeRAM macros. The extra depth uses a registered read selector. The optional CPU L2 is off. The asynchronous D-cache read path and tags still use standard cells. Do not compare these areas directly with the historical all-cell results. `video` measures exn_video alone with six 1024×32 FakeRAMs, excluding the CPU MMIO adapter. Check the closed OpenROAD design area with macros included. Yosys standard-cell area alone omits the SRAMs.
+
+FakeRAM provides timing and geometry models for these experiments. A production memory compiler, routing, extracted parasitics and multi-corner timing checks are still required.

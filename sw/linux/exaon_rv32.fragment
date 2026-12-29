@@ -49,3 +49,7 @@ CONFIG_BUG=y
 CONFIG_PANIC_TIMEOUT=0
 CONFIG_POWER_RESET=y
 CONFIG_POWER_RESET_SYSCON=y
+
+# Absolute frame deadlines and process CPU clocks for the Linux benchmark
+CONFIG_POSIX_TIMERS=y
+CONFIG_HIGH_RES_TIMERS=y

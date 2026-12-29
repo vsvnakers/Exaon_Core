@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
-# Run the 4 KiB benchmark configuration through CTS in a pinned Linux container.
+# Run the 4 or 8 KiB benchmark configuration through CTS in a pinned Linux container.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 src=$PWD/flows/openroad
 rtl=${RTL_DIR:-$PWD/rtl}
 out=${PPA_DIR:-$PWD/build/openroad/$(date +%Y%m%d-%H%M%S)}
 image=openroad/orfs@sha256:4910de467a12326a2d78e0d8b8960fd75ffe5515f94bb51903cbeabf6c30da1b
+top=exn_axi4_top
+abc_options=
 case ${1:-} in
     "") define= ;;
+    video) top=exn_video; define=-DEXN_VIDEO_FAKERAM ;;
+    ic-sram) define=; abc_options="-script +strash;map" ;;
     zb) define=-DEXN_ZBA_ZBB ;;
-    *) echo "Usage: bash flows/openroad/measure.sh [zb]" >&2; exit 2 ;;
+    *) echo "Usage: bash flows/openroad/measure.sh [zb|video|ic-sram]" >&2; exit 2 ;;
 esac
+bits=${L1_BITS:-7}
+case "$bits" in 7|8) ;; *) exit 2 ;; esac
 test -s "$rtl/filelist.f"
 mkdir -p "$(dirname "$out")"
 # A new directory keeps a failed stage from picking up a stale checkpoint.
@@ -18,16 +24,32 @@ mkdir "$out"
 cp -R "$rtl" "$out/rtl"
 cp "$src"/{constraint.sdc,measure.tcl} "$out/"
 echo "Reports: $out"
-echo "$image $define" >"$out/config.txt"
+echo "$image $define L1_BITS=$bits TOP=$top" >"$out/config.txt"
 lib=/OpenROAD-flow-scripts/flow/platforms/nangate45/lib/NangateOpenCellLibrary_typical.lib
-cat > "$out/map.ys" <<YS
+if [[ $top == exn_video ]]; then
+    touch "$out/video"
+    cat > "$out/map.ys" <<YS
+read_liberty -lib ${lib%/*}/fakeram45_1024x32.lib
+read_verilog -sv $define rtl/soc/exn_video.sv
+YS
+else
+    : > "$out/map.ys"
+    if [[ ${1:-} == ic-sram ]]; then
+        echo "$bits" > "$out/ic-sram"
+        cp "$src/icache_bank.v" "$out/rtl/cache/exn_sram_bank.v"
+        echo "read_liberty -lib ${lib%/*}/fakeram45_256x32.lib" >> "$out/map.ys"
+    fi
+    cat >> "$out/map.ys" <<YS
 read_verilog $define $(xargs <"$out/rtl/filelist.f")
-chparam -set ICACHE_INDEX_BITS 7 -set DCACHE_INDEX_BITS 7 -set ICACHE_BURST_ENABLE 1 exn_axi4_top
-hierarchy -check -top exn_axi4_top
-synth -top exn_axi4_top -flatten -noabc
+chparam -set ICACHE_INDEX_BITS $bits -set DCACHE_INDEX_BITS $bits -set ICACHE_BURST_ENABLE 1 exn_axi4_top
+YS
+fi
+cat >> "$out/map.ys" <<YS
+hierarchy -check -top $top
+synth -top $top -flatten -noabc
 check -assert
 dfflibmap -liberty $lib
-abc -liberty $lib -D 5000
+abc $abc_options -liberty $lib -D 5000
 clean
 setundef -zero
 splitnets

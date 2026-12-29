@@ -85,6 +85,7 @@ module exn_soc_tb import exn_bus_pkg::*; #(
     exn_traffic #(.BASE(32'h80800000)) g(.clk,.rst_n,.enable(stress),.alternate,.local_only,.tick,.req(gpu),.rsp(gpu_rsp),.checked(gpu_lines));
     exn_traffic #(.BASE(32'h80900000)) n(.clk,.rst_n,.enable(stress),.alternate,.local_only,.tick,.req(npu),.rsp(npu_rsp),.checked(npu_lines));
     exn_soc #(.RESET_PC(BOOT!=0 ? 32'h80a00000 : 32'h80000000),.L1_BITS(L1_BITS),.L2_BITS(L2_BITS),.SLC_BITS(SLC_BITS),.PREFETCH(PREFETCH)) dut(
+        .keys('0),.mode('0),.pixel_valid(),.pixel_ready(1'b1),.pixels(),.sof(),.eol(),.eof(),
         .clk,.rst_n,.gpu,.npu,.gpu_rsp,.npu_rsp,.mem,.mem_rsp,.stats,.l2_hits,.slc_hits,.prefetched,
         .uart_rx_valid(1'b0),.uart_rx_data(8'd0),.uart_tx_valid(),.uart_tx_data(),.uart_rx_ready(),.dma_done());
     assign cpu_stall=stats[0].stalls;

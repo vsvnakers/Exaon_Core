@@ -137,7 +137,7 @@ check-banks:
 	YOSYS="$(YOSYS)" python3 flows/yosys/check_banks.py
 
 .PHONY: test-soc bench-soc
-test-soc: test-fabric
+test-soc: test-fabric test-video test-seip test-warp
 	bash flows/soc/build.sh p1
 	$(RVCC) -O2 -ffreestanding -nostdlib -march=$(ISA_ARCH) -mabi=ilp32 -Wl,-T,tb/programs/link.ld -Wl,--no-relax -o build/soc/dma.elf flows/compare/start.S tb/programs/test_dma.c
 	$(OBJCOPY) -O binary build/soc/dma.elf build/soc/dma.bin
@@ -151,15 +151,20 @@ dma-boot:
 	$(OBJCOPY) -O binary build/soc/boot.elf build/soc/boot.bin
 
 bench-soc: test-soc compare-programs dma-boot
-	for v in p0 wide large l2 caches boot0 boot1; do bash flows/soc/build.sh $$v || exit 1; done
+	for v in p0 wide large l2 caches boot0 boot1 boot8; do bash flows/soc/build.sh $$v || exit 1; done
 	python3 flows/soc/bench.py
 
-.PHONY: linux-soc linux-demo
-linux-soc: firmware
+.PHONY: linux-soc linux-soc4 linux-demo bench-video
+linux-soc: VIDEO_BITS=8
+linux-soc4: VIDEO_BITS=7
+linux-soc linux-soc4: firmware
 	mkdir -p build/os
-	$(VERILATOR) --cc --exe --build -j 4 --top-module exn_linux_soc_tb --Mdir build/os/soc \
+	$(VERILATOR) --cc --exe --build -j 4 --top-module exn_linux_soc_tb --Mdir build/os/$(subst linux-,,$@) -GL1_BITS=$(VIDEO_BITS) \
 		-CFLAGS "-O3 -std=c++17 -DEXN_SOC" -f rtl/filelist.f -f rtl/soc/filelist.f \
 		tb/exn_linux_soc_tb.sv $(CURDIR)/tb/exn_linux_main.cpp
+
+bench-video: linux-soc linux-soc4
+	python3 flows/video/bench.py
 
 linux-demo: linux-soc
 	build/os/soc/Vexn_linux_soc_tb --bios $(BUILD_DIR)/sw/rustsbi-exaon.bin --kernel build/os/Image \
@@ -178,3 +183,26 @@ test-fabric:
 	$(VERILATOR) --binary --timing -j 4 --top-module exn_fabric_tb --Mdir build/soc/unit \
 		-f rtl/soc/filelist.f tb/exn_fabric_tb.sv
 	build/soc/unit/Vexn_fabric_tb
+
+.PHONY: test-video
+test-video:
+	mkdir -p build/video
+	$(VERILATOR) --binary --timing -j 4 --top-module exn_video_tb --Mdir build/video/unit \
+		rtl/soc/exn_video.sv tb/exn_video_tb.sv
+	build/video/unit/Vexn_video_tb
+	$(VERILATOR) --binary --timing -j 4 --top-module exn_video_mmio_tb --Mdir build/video/mmio \
+		rtl/soc/exn_bus_pkg.sv rtl/soc/exn_video.sv rtl/soc/exn_video_mmio.sv tb/exn_video_mmio_tb.sv
+	build/video/mmio/Vexn_video_mmio_tb
+
+.PHONY: test-seip
+test-seip:
+	mkdir -p build/video
+	iverilog -g2012 -s exn_seip_tb -o build/video/seip rtl/core/exn_csr.v tb/exn_seip_tb.sv
+	vvp build/video/seip
+
+.PHONY: test-warp
+test-warp:
+	mkdir -p build/video
+	$(VERILATOR) --binary --timing -j 4 --top-module exn_warp_tb --Mdir build/video/warp \
+		rtl/cache/exn_sram_bank.v -f rtl/soc/filelist.f rtl/gpu/exn_warp_load.sv tb/exn_warp_tb.sv
+	build/video/warp/Vexn_warp_tb

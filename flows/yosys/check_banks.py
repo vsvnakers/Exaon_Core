@@ -35,8 +35,9 @@ def check(directory, top, source, params, width, depth, tags=None):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        check(Path(tmp), "exn_icache", "cache/exn_icache.v",
-              "-set INDEX_BITS 7 -set BURST_ENABLE 1", 32, 256)
+        for bits in (7, 8):
+            check(Path(tmp), "exn_icache", "cache/exn_icache.v",
+                  f"-set INDEX_BITS {bits} -set BURST_ENABLE 1", 32, 2 << bits)
         check(Path(tmp), "exn_axi_arbiter", "bus/exn_axi_arbiter.v",
               "-set L2_INDEX_BITS 11", 145, 512)
 

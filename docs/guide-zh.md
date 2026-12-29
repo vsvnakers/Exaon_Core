@@ -7,7 +7,7 @@
 ## 新 SoC 和 Linux 图形演示
 
 - `make test-soc` 验证四主设备、双目标交叉互连和 DMA。运行 `make bench-soc` 获取[并发与缓存对照](../flows/soc/README.md)。
-- [Linux 6.6 游戏演示](../sw/linux/demo/README.md)使用 RustSBI 和 Sv32 启动，游戏直接作为用户态 PID 1 运行。先构建内核，再用 `make play` 启动本机查看器。
+- [Linux 6.6 游戏演示](../sw/linux/demo/README.md)使用 RustSBI 和 Sv32 启动，游戏直接作为用户态 PID 1 运行。运行 `make linux-image` 构建内核，再用 `make play` 启动本机查看器。SoC 默认 I/D 各 8 KiB。用 `make bench-video` 对比[软件绘制和 2D 加速](../flows/video/README.md)。
 
 ## 一条指令怎样通过六级流水线
 
@@ -95,7 +95,7 @@ bash flows/compare/peers/run.sh  # 可选，自动拉取 Ibex、CV32E40P、CV32E
 | 3. 数据访问 | D-Cache 扩到 8 KiB 后，tarfind 提升 21.47%，xgboost 仅提升 0.15%，Embench 整体提升 3.04% | 给 xgboost 分开统计补行、脏行回写和总线等待。根据地址复用情况决定是否尝试关键字优先返回 |
 | 4. 编译器调度 | CoreMark 有 8.7% 的周期归入 `raw_wait`，sglib-combined 为 9.6% | 先对 GCC 和 Clang 的同一 C 内核比较反汇编、依赖距离、代码大小与总周期。保持 ABI，分开记录不同二进制的结果 |
 
-**建议保留 4/4 KiB 作为默认对照。** 增大任一缓存对 CoreMark 的收益都不足 0.4%。
+**独立 CPU 跑分保留 4/4 KiB 作为默认对照。** 增大任一缓存对 CoreMark 的收益都不足 0.4%。
 
 ```sh
 # 已完成 make compare 时可以直接执行第二行

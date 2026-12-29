@@ -15,7 +15,7 @@ button:active,button.on{background:#58efd1;color:#0c2030}p{color:#afc7de}strong{
 <header><h1>STAR FERRY</h1><span id="status">正在启动 Linux…</span></header>
 <section><img hidden alt="RV32 Linux 帧缓冲"></section>
 <nav><button data-k="1">↑ 上移</button><button data-k="2">↓ 下移</button><button data-k="3">R 重置</button><button class="on" data-k="0">A 自动驾驶</button></nav>
-<p>驾驶飞船收集<strong>绿色能源</strong>，避开红色陨石。按方向键接管飞船，按 A 恢复自动驾驶。画面由模拟 CPU 绘制。</p>
+<p>驾驶飞船收集<strong>绿色能源</strong>，避开红色陨石。按方向键接管飞船，按 A 恢复自动驾驶。2D GPU 绘制画面，显示控制器输出像素。</p>
 </main>
 <script>
 const img=document.querySelector('img'),statusText=document.querySelector('#status');
@@ -29,7 +29,7 @@ async function refresh(){
    statusText.textContent='● 运行中 · 128 × 80';
   }
  }catch{statusText.textContent='模拟器已断开'}
- setTimeout(refresh,70)
+ setTimeout(refresh,30)
 }
 function key(n){
  queue=queue.catch(()=>{}).then(()=>fetch('/'+n,{method:'POST'}));

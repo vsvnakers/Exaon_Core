@@ -1,4 +1,4 @@
-"""Local display for the simulated MMIO device. Pixel generation runs on RV32."""
+"""Local viewer for the RGB332 stream emitted by the RTL display controller."""
 import argparse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -79,7 +79,7 @@ if __name__ == "__main__":
             print("Open", origin, "and wait for Linux to boot", flush=True)
             sim = subprocess.Popen([OUT/"soc/Vexn_linux_soc_tb", "--bios", ROOT/"build/sw/rustsbi-exaon.bin",
                                     "--kernel", OUT/"Image", "--dtb", OUT/"exaon.dtb",
-                                    "--display", screen, "--max-cycles", str(1 << 48), "--quiet"])
+                                    "--display", screen, "--live", "--max-cycles", str(1 << 48), "--quiet"])
             try:
                 server.timeout = .25
                 server.last_view = time.monotonic()

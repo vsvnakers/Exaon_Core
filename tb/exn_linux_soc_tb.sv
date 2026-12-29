@@ -1,5 +1,8 @@
 // Adapter for the original Linux simulator. Debug taps are simulation-only.
-module exn_linux_soc_tb import exn_bus_pkg::*; (
+module exn_linux_soc_tb import exn_bus_pkg::*; #(parameter int L1_BITS=8) (
+    input logic [2:0] keys, input logic [1:0] mode,
+    output logic pixel_valid,sof,eol,eof, output logic [31:0] pixels,
+    output logic [31:0] work_cycles,commands,
     input logic clk,rst_n,uart_rx_valid, input logic [7:0] uart_rx_data,
     output logic uart_rx_ready,uart_tx_valid, output logic [7:0] uart_tx_data,
     output logic m_axi_arvalid,m_axi_awvalid,m_axi_wvalid,m_axi_wlast,m_axi_rready,m_axi_bready,
@@ -15,7 +18,10 @@ module exn_linux_soc_tb import exn_bus_pkg::*; (
 );
     req_t mem;
     rsp_t mem_rsp;
-    exn_soc dut(.clk,.rst_n,.gpu('0),.npu('0),.gpu_rsp(),.npu_rsp(),.mem,.mem_rsp,
+    assign work_cycles=dut.video.engine.work_cycles;
+    assign commands=dut.video.engine.commands;
+    exn_soc #(.L1_BITS(L1_BITS)) dut(.keys,.mode,.pixel_valid,.pixel_ready(1'b1),.pixels,.sof,.eol,.eof,
+        .clk,.rst_n,.gpu('0),.npu('0),.gpu_rsp(),.npu_rsp(),.mem,.mem_rsp,
         .uart_rx_valid,.uart_rx_data,.uart_tx_valid,.uart_tx_data,.uart_rx_ready,
         .stats(),.l2_hits(),.slc_hits(),.prefetched(),.dma_done());
     assign {m_axi_arvalid,m_axi_awvalid,m_axi_wvalid,m_axi_wlast,m_axi_rready,m_axi_bready}=

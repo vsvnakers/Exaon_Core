@@ -6,7 +6,7 @@ Large upstream source trees (`linux`, `busybox`, `musl`) and Cargo build outputs
 
 ## Tested Linux path
 
-The [Linux 6.6 framebuffer demo](linux/demo/README.md) builds a freestanding RV32 initramfs with a graphical game. It uses the optional SystemVerilog SoC and a simulated RGB332 device. The BusyBox workspace below remains a separate option.
+The [Linux 6.6 framebuffer demo](linux/demo/README.md) builds a freestanding RV32 initramfs with a graphical game. It uses the optional SystemVerilog SoC and an RTL RGB332 display controller with a 2D accelerator. The BusyBox workspace below remains a separate option.
 
 ## Directory Structure
 

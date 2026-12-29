@@ -2,10 +2,13 @@
 // on its own. The external memory boundary can also feed a downstream LLC.
 module exn_soc import exn_bus_pkg::*; #(
     parameter logic [31:0] RESET_PC=32'h80000000,
-    parameter int L1_BITS=7, L2_BITS=12, SLC_BITS=14,
+    parameter int L1_BITS=8, L2_BITS=12, SLC_BITS=14,
     parameter bit PREFETCH=1
 )(
     input logic clk,rst_n,
+    input logic [2:0] keys, input logic [1:0] mode,
+    output logic pixel_valid, input logic pixel_ready,
+    output logic [31:0] pixels, output logic sof,eol,eof,
     input req_t gpu,npu, output rsp_t gpu_rsp,npu_rsp,
     output req_t mem, input rsp_t mem_rsp,
     input logic uart_rx_valid, input logic [7:0] uart_rx_data,
@@ -21,7 +24,11 @@ module exn_soc import exn_bus_pkg::*; #(
     assign s[3]=npu;
     assign gpu_rsp=p[2];
     assign npu_rsp=p[3];
-    exn_dma control(.clk,.rst,.cpu,.cpu_rsp(response),.pass_req(s[0]),.pass_rsp(p[0]),
+    req_t system_req;
+    rsp_t system_rsp;
+    exn_video_mmio video(.clk,.rst_n,.cpu,.rsp(response),.ext(system_req),.reply(system_rsp),
+        .keys,.mode,.pixel_valid,.pixel_ready,.pixels,.sof,.eol,.eof);
+    exn_dma control(.clk,.rst,.cpu(system_req),.cpu_rsp(system_rsp),.pass_req(s[0]),.pass_rsp(p[0]),
         .dma(s[1]),.dma_rsp(p[1]),.stats,.l2_hits,.slc_hits,.prefetched,.boost,.done(dma_done));
     exn_xbar #(.L2_BITS(L2_BITS),.SLC_BITS(SLC_BITS),.PREFETCH(PREFETCH)) fabric(
         .clk,.rst,.boost,.s,.p,.mem,.mem_rsp,.stats,.l2_hits,.slc_hits,.prefetched);

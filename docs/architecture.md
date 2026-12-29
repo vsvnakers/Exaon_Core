@@ -4,7 +4,7 @@
 
 Exaon Core (`exn_axi4_top`) integrates a 6-stage in-order **RV32IMAC + Zicsr + Zifencei** processor (`exn_core`), a 2-level **Sv32 MMU** (`exn_mmu`), 2-way set-associative **L1 I/D caches**, a concurrent read/write **AXI4 master interface**, and optional internal Linux-capable SoC peripherals (**CLINT**, **SiFive PLIC**, **NS16550A UART**).
 
-The optional [SystemVerilog SoC](../flows/soc/README.md) wraps this CPU in `exn_soc` with four requesters, two memory targets, a DMA engine and independent cache parameters. The [Linux game](../sw/linux/demo/README.md) runs on that wrapper.
+The optional [SystemVerilog SoC](../flows/soc/README.md) wraps this CPU in `exn_soc` with four requesters, two memory targets, a DMA engine and independent cache parameters. The wrapper defaults to 8 KiB each for instructions and data. Its CPU-local [display controller and 2D engine](../flows/video/README.md) drive the [Linux game](../sw/linux/demo/README.md). The independent GPU master can host an experimental load coalescer. The standalone CPU benchmark keeps its 4 KiB baseline.
 
 ![Exaon Core SoC & Microarchitecture](assets/exaon_soc_architecture.svg)
 
@@ -39,7 +39,7 @@ The divider produces two quotient bits per iteration by testing three multiples 
 - **Multiplier** — Only an accepted EX transfer launches a multiply. Partial products and reduction advance alongside MEM and WB. The core captures the product in the older commit slot. An independent multiply may start every cycle. The standalone multiplier retains its registered output. Division still holds EX for the iterative operation. The fixed alignment relies on multiply instructions always crossing MEM in one cycle.
 - **Atomic Operations (RV32A)**: `LR.W` sets a word-aligned reservation register; `SC.W` checks and clears the reservation (returning `0` on success, `1` on failure); any non-matching store or trap clears the reservation. `AMO*.W` executes a 2-phase read-modify-write in MEM through `exn_amo_alu`.
 - **Cache Coherence (`FENCE` / `FENCE.I`)**: Both `FENCE` and `FENCE.I` clean dirty lines in `exn_dcache` to backing memory. `FENCE.I` additionally invalidates clean D-cache lines, the optional CPU read cache and `exn_icache`, flushes `exn_bpu`, and resets the `exn_ifetch` prefetch queue. Normal stores snoop `exn_icache` automatically.
-- **Precise Traps & Privilege Delegation**: `SYSTEM` (`ECALL`, `EBREAK`, `MRET`, `SRET`, `SFENCE.VMA`, `WFI`, CSR ops) and `FENCE*` serialize cleanly. Exceptions (`0, 2, 3, 4, 6, 8, 9, 11, 12, 13, 15`) and interrupts (`MSIP/MTIP/MEIP/SSIP/STIP/SEIP`) drain older stages before delegating via `medeleg`/`mideleg` to `stvec` (S-mode) or `mtvec` (M-mode), supporting both Direct and Vectored trap modes.
+- **Precise Traps & Privilege Delegation**: `SYSTEM` (`ECALL`, `EBREAK`, `MRET`, `SRET`, `SFENCE.VMA`, `WFI`, CSR ops) and `FENCE*` serialize cleanly. Exceptions (`0, 2, 3, 4, 6, 8, 9, 11, 12, 13, 15`) and interrupts (`MSIP/MTIP/MEIP/SSIP/STIP/SEIP`) drain older stages before delegating via `medeleg`/`mideleg` to `stvec` (S-mode) or `mtvec` (M-mode), supporting both Direct and Vectored trap modes. Reads of mip.SEIP combine the software bit and PLIC input. CSRRS and CSRRC update only the software bit so a simultaneous UART interrupt cannot be latched by an SBI timer update.
 
 ## 3. Privilege Architecture, RustSBI Boot & Sv32 MMU
 
@@ -75,7 +75,7 @@ Default address decode in `exn_icache`, `exn_dcache`, and `exn_axi_router`:
 | `0x1000_0000` – `0x1000_00ff` | Internal NS16550A UART (`ENABLE_UART=1`) | **Uncached** | RBR/THR, IER, IIR/FCR, LCR, MCR, LSR, MSR, SCR; IRQ -> PLIC Src 1 |
 | `0x1001_0000` – `0x1001_0fff` | DMA control and counters (CPU on `exn_soc`) | **Uncached** | 32-bit MMIO |
 | `0x2000_0000` – `0x3fff_ffff` | Boot ROM / Flash | Cacheable | — |
-| `0x4100_0000` – `0x4100_3fff` | Simulator display and controls | **Uncached** | Only with `--display` |
+| `0x4100_0000` – `0x4100_3fff` | CPU-local 2D engine, RGB332 framebuffer and controls | **Uncached** | Hardware in `exn_soc`, software fallback with `--display` in the standalone simulator |
 | `0x5000_0000` – `0x5000_ffff` | Shared SRAM (`exn_soc`) | **Uncached** | 64 KiB, four byte lanes |
 | `0x8000_0000` – `0x9fff_ffff` | Main Memory (4-beat INCR burst) | Cacheable (WB/WA) | 64 MB mapped in `Vexn_axi4_top` (`0x8000_0000`–`0x83ff_ffff`) |
 | Other ranges | External MMIO / Peripherals | **Uncached** | Forwarded to external AXI4 bus |
