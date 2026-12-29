@@ -10,7 +10,7 @@ The optional [SystemVerilog SoC](../flows/soc/README.md) wraps this CPU in `exn_
 
 For an independent CPU on an FPGA, see [board interfaces and boot](../flows/fpga/README.md). The [front-end comparison](../flows/compare/HYBRID.md) uses the CPU without the board wrapper.
 
-The optional [integer vector experiment](vector.md) adds four lanes and a 32 × 128-bit register file. A vector instruction monopolizes EX and reuses the scalar MMU and L1D. The default build keeps the scalar ISA.
+The optional [integer vector experiment](vector.md) adds four lanes and a 32 × 128-bit register file. A vector instruction monopolizes EX and reuses the scalar MMU and L1D. The default build keeps the scalar ISA. See [integer kernels](../flows/int8/README.md) for widening, reductions, fixed-point rounding and the optional CUSTOM-0 dot product. Set `SLC_TWO_WAY=1` on `exn_soc` for a second shared L3 way. With `SLC_BITS=14` this gives 512 KiB total.
 
 ## 2. Pipeline Stages & Execution
 

@@ -264,8 +264,9 @@ module exn_core_tb #(
         if (rst_n && $test$plusargs("VECTOR_BENCH") && retire_valid &&
             retire_inst[31:12] == 20'hc0002 && retire_inst[6:0] == 7'h73) begin
             case (retire_rd)
-                20,22: kernel_start <= retire_wdata;
+                20,22,24: kernel_start <= retire_wdata;
                 21: $display("scalar_cycles=%0d", retire_wdata - kernel_start);
+                25: $display("dp4a_cycles=%0d", retire_wdata - kernel_start);
                 23: $display("vector_cycles=%0d load_ex=%0d store_ex=%0d alu_ex=%0d",
                              retire_wdata - kernel_start, load_cycles, store_cycles, alu_cycles);
                 default: ;

@@ -3,7 +3,7 @@
 // No write interleaving. B may return after the next client starts AW/W.
 module exn_fabric import exn_bus_pkg::*; #(
     parameter int L2_BITS=12, SLC_BITS=14,
-    parameter bit PREFETCH=1
+    parameter bit PREFETCH=1, SLC_TWO_WAY=0
 )(
     input logic clk, rst, boost,
     input req_t s[4], output rsp_t p[4],
@@ -97,7 +97,7 @@ module exn_fabric import exn_bus_pkg::*; #(
         assign l2_hit=0; assign l2_data=0;
     end
     if (SLC_BITS>0) begin : shared_l3
-        exn_line_store #(.INDEX(SLC_BITS)) cache (
+        exn_line_store #(.INDEX(SLC_BITS),.TWO_WAY(SLC_TWO_WAY)) cache (
             .clk,.rst,.inspect,.lookup,.fill,.evict,.payload,.invalidate(accept_aw),.invalidate_all,
             .install,.hit(l3_hit),.data(l3_data));
     end else begin

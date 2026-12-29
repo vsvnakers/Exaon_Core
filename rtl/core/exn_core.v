@@ -273,7 +273,7 @@ module exn_core #(
     function vector_opcode;
         input [6:0] op;
         begin
-            vector_opcode = HAS_VECTOR && (op == 7'h57 || op == 7'h07 || op == 7'h27);
+            vector_opcode = HAS_VECTOR && (op == 7'h57 || op == 7'h0b || op == 7'h07 || op == 7'h27);
         end
     endfunction
     function [3:0] predecode;
@@ -362,6 +362,8 @@ module exn_core #(
     wire mem_ready          = !mem_valid || mem_transfer;
 
 `ifdef EXN_VECTOR
+    wire [1:0] v_round;
+    wire v_sat;
     wire v_legal, v_done, v_req, v_wait, v_store, v_enabled;
     wire [4:0] v_vl;
     wire [3:0] v_fault, v_index, v_start, v_strb;
@@ -1126,6 +1128,7 @@ module exn_core #(
         .clk(clk), .rst(rst), .valid(ex_valid && ex_vec && ex_fault == 0 && !ex_rvc_illegal),
         .finish(ex_transfer || ex_trap_take), .enabled(v_enabled),
         .inst(ex_inst), .rs1(ex_rs1), .rs2(ex_rs2),
+        .vxrm(v_round), .saturated(v_sat),
         .vstart(v_start), .vl(v_vl), .vtype(v_type), .legal(v_legal),
         .done(v_done), .fault(v_fault), .index(v_index),
         .req(v_req), .waiting(v_wait), .store(v_store),
@@ -1136,6 +1139,7 @@ module exn_core #(
 `endif
     exn_csr u_csr (
 `ifdef EXN_VECTOR
+        .vector_round(v_round), .vector_sat(v_sat),
         .vector_vl(v_vl), .vector_type(v_type), .vector_enabled(v_enabled),
         .vector_start(v_start), .vector_restart(|v_fault ? v_index : 4'd0),
         .vector_update((ex_transfer && ex_vec) || (ex_trap_take && |v_fault)),

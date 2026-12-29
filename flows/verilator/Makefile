@@ -52,6 +52,11 @@ endif
 ifeq ($(VECTOR),1)
 CORE_DIR := $(CORE_DIR)_vector
 VFLAGS_CORE += -DEXN_VECTOR -GICACHE_INDEX_BITS=$(DCACHE_INDEX_BITS)
+ifeq ($(DP4A),1)
+CORE_DIR := $(CORE_DIR)_dp4a
+VFLAGS_CORE += -DEXN_DP4A
+ASFLAGS += -DEXN_DP4A
+endif
 endif
 
 .PHONY: all lint sim-muldiv sim-core sim-linux wave clean
@@ -75,6 +80,8 @@ sim-muldiv: $(BUILD_DIR)/muldiv/Vexn_muldiv
 	$<
 
 .SECONDARY: $(HEXES:.hex=.elf) $(HEXES:.hex=.bin)
+$(PROGRAM_DIR)/bench_int8.elf: $(ROOT)/flows/int8/dot.S
+
 $(PROGRAM_DIR)/%.elf: $(ROOT)/tb/programs/%.S $(ROOT)/tb/programs/link.ld
 	@mkdir -p $(PROGRAM_DIR)
 	$(RVCC) $(ASFLAGS) -o $@ $<

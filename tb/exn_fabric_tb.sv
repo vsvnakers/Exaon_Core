@@ -1,5 +1,5 @@
 // Directed AXI channel checks, independent of CPU instruction sequencing.
-module exn_fabric_tb import exn_bus_pkg::*; ();
+module exn_fabric_tb import exn_bus_pkg::*; #(parameter bit TWO_WAY=0) ();
     logic clk=0,rst=1,boost=0;
     req_t [3:0] drive;
     req_t s[4];
@@ -17,7 +17,7 @@ module exn_fabric_tb import exn_bus_pkg::*; ();
     stats_t stats[4];
     logic [31:0] l2_hits,slc_hits,prefetched;
     localparam logic [31:0] A=32'h80000120, B=32'h80100000;
-    exn_fabric #(.L2_BITS(5),.SLC_BITS(6),.PREFETCH(1)) dut(.*);
+    exn_fabric #(.L2_BITS(5),.SLC_BITS(6),.SLC_TWO_WAY(TWO_WAY),.PREFETCH(1)) dut(.*);
     task automatic tick;
         settle(); #1; clk=1; #2; clk=0; #2;
     endtask
@@ -135,6 +135,28 @@ module exn_fabric_tb import exn_bus_pkg::*; ();
         start_read(0,32'h80001010,1); replay(0,900);
         $display("PASS stream boundary, demand under prefetch, prefetched payload");
         $display("PASS hit under miss, ID routing, stalled channels, conflicting fill and error rejection");
+        // Address bit 10 folds onto bit 6 in this small L3. Alternate two
+        // colliding lines between GPU/NPU, bypassing the CPU L2 entirely.
+        rst=1; tick(); rst=0;
+        for (int n=0;n<16;n++) begin
+            start_read(2+n%2,n%2==0 ? A : A^32'h440,TWO_WAY && n>=2);
+            if (TWO_WAY && n>=2) replay(2+n%2,1000+10*(n%2));
+            else for (int k=0;k<4;k++) supply(2+n%2,1000+10*(n%2),k,0);
+        end
+        if (slc_hits!=(TWO_WAY ? 14 : 0)) $fatal(1,"conflict hits %d",slc_hits);
+        $display("PASS alternating GPU/NPU aliases two_way=%d hits=%0d/16",TWO_WAY,slc_hits);
+        if (TWO_WAY) begin
+            store(1,A);
+            start_read(3,A^32'h440,1); replay(3,1010);
+            start_read(2,A,0);
+            for (int k=0;k<4;k++) supply(2,1100,k,0);
+            start_read(3,A,1); replay(3,1100);
+            store(1,A^32'h440);
+            start_read(2,A^32'h440,0);
+            for (int k=0;k<4;k++) supply(2,1200,k,0);
+            start_read(3,A^32'h440,1); replay(3,1200);
+            $display("PASS DMA invalidates both ways independently");
+        end
         $finish;
     end
 endmodule

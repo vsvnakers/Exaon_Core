@@ -24,7 +24,7 @@ static void tick() {
     dut.clk = 0;
     dut.eval();
 }
-static void run(uint32_t insn, uint32_t rs = 0, unsigned start = 0,
+static bool run(uint32_t insn, uint32_t rs = 0, unsigned start = 0,
                 Vec *mem = nullptr, int error_at = -1, int expected_fault = 0) {
     dut.inst = insn;
     dut.rs1 = rs;
@@ -69,10 +69,12 @@ static void run(uint32_t insn, uint32_t rs = 0, unsigned start = 0,
     if (error_at >= 0) check(dut.index == error_at);
     tick();
     check(dut.done && !dut.req);
+    bool saturation = dut.saturated;
     dut.finish = 1;
     tick();
     dut.finish = 0;
     dut.eval();
+    return saturation;
 }
 
 static void config(unsigned sew, unsigned count) {
@@ -124,6 +126,141 @@ static uint32_t alu(unsigned fn, uint32_t x, uint32_t y, uint32_t acc,
     case 45: return acc + x*y;
     default: std::abort();
     }
+}
+
+// Independent integer reference, with full-width intermediate results.
+static int64_t sx(uint32_t x, unsigned width) {
+    return int32_t(x << (32-width)) >> (32-width);
+}
+static int64_t round_shift(int64_t x, unsigned d, unsigned mode) {
+    if (!d) return x;
+    int64_t divisor = int64_t(1) << d;
+    int64_t q = x / divisor, r = x % divisor;
+    if (r < 0) { --q; r += divisor; }
+    if (mode == 0) return q + (2*r >= divisor);
+    if (mode == 1) return q + (2*r > divisor || (2*r == divisor && (q & 1)));
+    if (mode == 2) return q;
+    return q | (r != 0);
+}
+static void extended_cases() {
+    unsigned total = 0;
+    for (unsigned sew = 0; sew < 3; ++sew) {
+        const unsigned bits = 8 << sew, count = 128/bits;
+        const uint32_t mask = ~0u >> (32-bits);
+        for (unsigned k = 0; k < 64; ++k) {
+            Vec a, hi, b, m, orig, orig_hi;
+            for (Vec *v : {&a,&hi,&b,&m,&orig,&orig_hi})
+                for (auto &word : *v) word = rng();
+            if (k == 0) {
+                a.fill(0x80808080u << (bits-8));
+                b = a;
+            }
+            unsigned n = k < 16 ? count : rng() % (count+1);
+            unsigned start = k < 32 ? 0 : rng() % count;
+            bool vm = (k & 4) == 0;
+            dut.vxrm = k % 4;
+            config(sew,count);
+            transfer(m,0,false);
+            transfer(a,2,false);
+            transfer(hi,3,false);
+            transfer(b,1,false);
+            uint32_t rs = rng();
+            auto active = [&](unsigned i) { return i>=start && (vm || read(m,i,1)); };
+            auto exercise = [&](unsigned fn, unsigned form, unsigned vs1, Vec expected,
+                                Vec upper, bool sat=false, bool red=false, bool custom=false) {
+                config(sew,count);
+                transfer(orig,4,false);
+                transfer(orig_hi,5,false);
+                config(sew,n);
+                unsigned insn = (fn<<26) | (vm<<25) | (2<<20) | (vs1<<15) |
+                                (form<<12) | (4<<7) | (custom ? 11 : 87);
+                bool actual_sat = run(insn,rs,red ? 0 : start);
+                config(sew,count);
+                Vec got{}, high{};
+                transfer(got,4,true);
+                transfer(high,5,true);
+                if (actual_sat != sat || got != expected || high != upper) {
+                    std::fprintf(stderr,"sew=%u k=%u op=%08x n=%u start=%u sat=%d/%d\n",
+                        bits,k,insn,n,start,actual_sat,sat);
+                    for (int j=0;j<4;++j)
+                        std::fprintf(stderr,"%08x/%08x hi=%08x/%08x\n",got[j],expected[j],high[j],upper[j]);
+                    check(false);
+                }
+                ++total;
+            };
+            if (sew < 2) for (unsigned form : {2,6})
+            for (unsigned fn : {56,58,59,60,61,62,63}) {
+                if (fn == 62 && form == 2) continue;
+                Vec lo=orig, high=orig_hi;
+                for (unsigned i=0;i<n;++i) if (active(i)) {
+                    uint32_t x=read(a,i,bits), y=form==2 ? read(b,i,bits) : rs&mask;
+                    int64_t left=x, right=y;
+                    if (fn==58 || fn==59 || fn==61 || fn==62) left=sx(x,bits);
+                    if (fn==59 || fn==61 || fn==63) right=sx(y,bits);
+                    auto &v = i<count/2 ? lo : high;
+                    unsigned idx = i%(count/2);
+                    uint32_t acc = fn>=60 ? read(v,idx,bits*2) : 0;
+                    write(v,idx,bits*2,acc + left*right);
+                }
+                exercise(fn,form,1,lo,high);
+            }
+            for (unsigned fn : {0,1,2,3,4,5,6,7,48,49}) {
+                if (fn>=48 && sew==2) continue;
+                unsigned w=fn>=48 ? bits*2 : bits;
+                uint32_t fold=read(b,0,w);
+                Vec dest=orig;
+                for (unsigned i=0;i<n;++i) if (vm || read(m,i,1)) {
+                    uint32_t x=read(a,i,bits);
+                    if (fn==49) fold+=sx(x,bits);
+                    else if (fn==48) fold+=x;
+                    else fold=alu(fn>=1 && fn<=3 ? fn+8 : fn,fold,x,0,bits,false,true)&mask;
+                }
+                if (n) write(dest,0,w,fold);
+                exercise(fn,fn>=48 ? 0 : 2,1,dest,orig_hi,false,true);
+            }
+            if (sew) for (unsigned sub : {4,5,6,7}) {
+                if (sub<6 && sew==1) continue;
+                unsigned w=bits/(sub<6 ? 4 : 2);
+                Vec dest=orig;
+                for (unsigned i=0;i<n;++i) if (active(i)) {
+                    uint32_t x=read(a,i,w);
+                    write(dest,i,bits,sub&1 ? sx(x,w) : x);
+                }
+                exercise(18,2,sub,dest,orig_hi);
+            }
+            for (unsigned fn : {39,42,43,46,47}) for (unsigned f : {0,3,4}) {
+                if ((fn>=46 && sew==2) || (fn==39 && f==3)) continue;
+                Vec dest=orig;
+                unsigned src=f==3 ? k%32 : 1;
+                unsigned w=fn>=46 ? bits*2 : bits;
+                bool sat=false;
+                for (unsigned i=0;i<n;++i) if (active(i)) {
+                    uint32_t x=read(i<128/w ? a : hi,i%(128/w),w);
+                    uint32_t y=f==3 ? src : f==4 ? rs&mask : read(b,i,bits);
+                    int64_t v=fn&1 ? sx(x,w) : int64_t(x);
+                    if (fn==39) v*=sx(y,bits);
+                    v=round_shift(v,fn==39 ? bits-1 : y%(w),dut.vxrm);
+                    if (fn==39 || fn>=46) {
+                        int64_t max=mask>>(fn&1), min=fn&1 ? -max-1 : 0;
+                        if (v<min) { v=min; sat=true; }
+                        if (v>max) { v=max; sat=true; }
+                    }
+                    write(dest,i,bits,v);
+                }
+                exercise(fn,f,src,dest,orig_hi,sat);
+            }
+#ifdef EXN_DP4A
+            if (sew == 2) {
+                Vec dest=orig;
+                for (unsigned i=0;i<n;++i) if (active(i))
+                    for (unsigned j=4*i;j<4*i+4;++j)
+                        dest[i] += sx(read(a,j,8),8)*sx(read(b,j,8),8);
+                exercise(0,0,1,dest,orig_hi,false,false,true);
+            }
+#endif
+        }
+    }
+    std::printf("PASS mixed-width, reduction, fixed-point and optional dot oracle: %u cases\n",total);
 }
 
 int main() {
@@ -211,5 +348,6 @@ int main() {
         transfer(dst,1,true,false,-1,2);
         check(dst == src);
     }
+    extended_cases();
     std::printf("PASS vector scalar oracle: %u arithmetic cases, masked loads and bus faults\n", cases);
 }

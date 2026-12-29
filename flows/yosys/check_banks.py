@@ -26,8 +26,8 @@ def check(directory, top, source, params, width, depth, tags=None, count=4):
             if shape != (tags if is_tag else width, depth, 1, 1, 1, 1):
                 raise ValueError(f"Unexpected bank {name} {shape}")
             (tag_banks if is_tag else banks).append(name)
-    if tags and len(tag_banks) != 4:
-        raise ValueError(f"Expected four tag banks in {top}, found {tag_banks}")
+    if tags and len(tag_banks) != count:
+        raise ValueError(f"Expected {count} tag banks in {top}, found {tag_banks}")
     if len(banks) != count:
         raise ValueError(f"Expected {count} banks in {top}, found {banks}")
     print(f"PASS {top} {count} x {depth} rows x {width} bits, synchronous read and write")
@@ -46,3 +46,5 @@ if __name__ == "__main__":
         for bits in (12, 14):
             check(Path(tmp), "exn_line_store", "soc/exn_line_store.sv",
                   f"-set INDEX {bits}", 128, 1 << (bits - 2), tags=28-bits)
+        check(Path(tmp), "exn_line_store", "soc/exn_line_store.sv",
+              "-set INDEX 14 -set TWO_WAY 1", 128, 4096, tags=14, count=8)

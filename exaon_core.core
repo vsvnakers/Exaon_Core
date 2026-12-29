@@ -45,6 +45,10 @@ filesets:
       - tb/exn_linux_main.cpp: {file_type: cppSource}
 
 parameters:
+  EXN_DP4A:
+    datatype: bool
+    description: Enable signed four-byte vector dot product (requires EXN_VECTOR)
+    paramtype: vlogdefine
   EXN_VECTOR:
     datatype: bool
     description: Enable the experimental integer vector subset (not full Zve32x)
@@ -100,6 +104,7 @@ targets:
     toplevel: exn_axi4_top
     parameters:
       - EXN_VECTOR
+      - EXN_DP4A
       - RESET_PC
       - ICACHE_INDEX_BITS
       - ICACHE_BURST_ENABLE

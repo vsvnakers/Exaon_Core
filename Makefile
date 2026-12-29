@@ -146,7 +146,7 @@ check-banks:
 	YOSYS="$(YOSYS)" python3 flows/yosys/check_banks.py
 
 .PHONY: test-soc bench-soc
-test-soc: test-fabric test-video test-seip test-warp
+test-soc: test-l3 test-video test-seip test-warp
 	bash flows/soc/build.sh p1
 	$(RVCC) -O2 -ffreestanding -nostdlib -march=$(ISA_ARCH) -mabi=ilp32 -Wl,-T,tb/programs/link.ld -Wl,--no-relax -o build/soc/dma.elf flows/compare/start.S tb/programs/test_dma.c
 	$(OBJCOPY) -O binary build/soc/dma.elf build/soc/dma.bin
@@ -160,7 +160,7 @@ dma-boot:
 	$(OBJCOPY) -O binary build/soc/boot.elf build/soc/boot.bin
 
 bench-soc: test-soc compare-programs dma-boot
-	for v in p0 wide large l2 caches boot0 boot1 boot8; do bash flows/soc/build.sh $$v || exit 1; done
+	for v in p0 wide l3_256x2 l3_512x2 large l2 caches boot0 boot1 boot8; do bash flows/soc/build.sh $$v || exit 1; done
 	python3 flows/soc/bench.py
 
 .PHONY: linux-soc linux-soc4 linux-demo bench-video
@@ -266,3 +266,47 @@ bench-vector:
 		VERILATOR=$(VERILATOR) VECTOR=1 ISA_ARCH=rv32imac_zicsr_zve32x_zvl128b \
 		ASM_PROGS=bench_vector C_PROGS= SEEDS="$(SEEDS)" DCACHE_INDEX_BITS=7 \
 		SIM_ARGS="+DIFFTEST=0 +VECTOR_BENCH"
+
+.PHONY: test-l3
+test-l3: test-fabric
+	$(VERILATOR) --binary --timing -j 4 --top-module exn_fabric_tb "-GTWO_WAY=1'b1" --Mdir build/soc/unit2 \
+		-f rtl/soc/filelist.f tb/exn_fabric_tb.sv
+	build/soc/unit2/Vexn_fabric_tb
+	$(VERILATOR) --binary --timing -j 4 --top-module exn_l3_capacity_tb --Mdir build/soc/capacity \
+		rtl/soc/exn_line_store.sv tb/exn_l3_capacity_tb.sv
+	build/soc/capacity/Vexn_l3_capacity_tb
+
+.PHONY: test-int8 test-dot docker-int8
+test-int8: test-vector test-dot test-l3 bench-int8 test-int8-soc
+	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/int8/standard" sim-core \
+		VERILATOR=$(VERILATOR) VECTOR=1 DP4A=0 ISA_ARCH=rv32imac_zicsr_zve32x_zvl128b \
+		ASM_PROGS=test_int8 C_PROGS=test_int8_c SEEDS="$(SEEDS)" SIM_ARGS=+DIFFTEST=0
+
+test-dot:
+	@mkdir -p $(BUILD_DIR)/int8/dot
+	$(VERILATOR) --cc --exe --build -Wall -DEXN_DP4A --top-module exn_vector \
+		--Mdir $(abspath $(BUILD_DIR))/int8/dot -CFLAGS "-DEXN_DP4A -std=c++17" \
+		rtl/vector/exn_vector.v $(abspath tb/exn_vector_tb.cpp)
+	$(BUILD_DIR)/int8/dot/Vexn_vector
+	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/int8/custom" sim-core \
+		VERILATOR=$(VERILATOR) VECTOR=1 DP4A=1 ISA_ARCH=rv32imac_zicsr_zve32x_zvl128b \
+		ASM_PROGS=test_int8 C_PROGS= SEEDS="$(SEEDS)" SIM_ARGS=+DIFFTEST=0
+
+docker-int8:
+	docker build -f flows/int8/Dockerfile -t exaon-int8:dev .
+	docker run --rm --network=none exaon-int8:dev
+
+.PHONY: bench-int8
+bench-int8:
+	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/int8/custom" sim-core \
+		VERILATOR=$(VERILATOR) VECTOR=1 DP4A=1 ISA_ARCH=rv32imac_zicsr_zve32x_zvl128b \
+		ASM_PROGS=bench_int8 C_PROGS= DCACHE_INDEX_BITS=7 SEEDS="$(SEEDS)" \
+		SIM_ARGS="+DIFFTEST=0 +VECTOR_BENCH"
+
+.PHONY: test-int8-soc
+test-int8-soc: dma-boot
+	bash flows/soc/build.sh int8
+	$(RVCC) -march=rv32imac_zicsr_zve32x_zvl128b -mabi=ilp32 -nostdlib -static -DEXN_INT8_SOC \
+		-Wl,--build-id=none -Wl,-T,tb/programs/link.ld -o build/soc/int8.elf tb/programs/bench_int8.S
+	$(OBJCOPY) -O binary build/soc/int8.elf build/soc/int8.bin
+	python3 flows/int8/check_soc.py

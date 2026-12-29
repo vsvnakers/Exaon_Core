@@ -2,7 +2,7 @@
 // RLAST/B, including when the requester changes its next address early.
 module exn_xbar import exn_bus_pkg::*; #(
     parameter int L2_BITS=12, SLC_BITS=14,
-    parameter bit PREFETCH=1
+    parameter bit PREFETCH=1, SLC_TWO_WAY=0
 )(
     input logic clk,rst,boost,
     input req_t s[4],output rsp_t p[4],
@@ -13,7 +13,7 @@ module exn_xbar import exn_bus_pkg::*; #(
     req_t ext[4],sp[4],ram;
     rsp_t ext_rsp[4],sp_rsp[4],ram_rsp;
     stats_t dram_stats[4],sp_stats[4];
-    exn_fabric #(.L2_BITS(L2_BITS),.SLC_BITS(SLC_BITS),.PREFETCH(PREFETCH)) dram(
+    exn_fabric #(.L2_BITS(L2_BITS),.SLC_BITS(SLC_BITS),.SLC_TWO_WAY(SLC_TWO_WAY),.PREFETCH(PREFETCH)) dram(
         .clk,.rst,.boost,.s(ext),.p(ext_rsp),.m(mem),.q(mem_rsp),.stats(dram_stats),
         .l2_hits,.slc_hits,.prefetched);
     exn_fabric #(.L2_BITS(0),.SLC_BITS(0),.PREFETCH(0)) local_bus(

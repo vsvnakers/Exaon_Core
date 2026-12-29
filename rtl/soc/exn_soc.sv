@@ -3,7 +3,7 @@
 module exn_soc import exn_bus_pkg::*; #(
     parameter logic [31:0] RESET_PC=32'h80000000,
     parameter int L1_BITS=8, L2_BITS=12, SLC_BITS=14,
-    parameter bit PREFETCH=1
+    parameter bit PREFETCH=1, SLC_TWO_WAY=0
 )(
     input logic clk,rst_n,
     input logic [2:0] keys, input logic [1:0] mode,
@@ -30,7 +30,7 @@ module exn_soc import exn_bus_pkg::*; #(
         .keys,.mode,.pixel_valid,.pixel_ready,.pixels,.sof,.eol,.eof);
     exn_dma control(.clk,.rst,.cpu(system_req),.cpu_rsp(system_rsp),.pass_req(s[0]),.pass_rsp(p[0]),
         .dma(s[1]),.dma_rsp(p[1]),.stats,.l2_hits,.slc_hits,.prefetched,.boost,.done(dma_done));
-    exn_xbar #(.L2_BITS(L2_BITS),.SLC_BITS(SLC_BITS),.PREFETCH(PREFETCH)) fabric(
+    exn_xbar #(.L2_BITS(L2_BITS),.SLC_BITS(SLC_BITS),.SLC_TWO_WAY(SLC_TWO_WAY),.PREFETCH(PREFETCH)) fabric(
         .clk,.rst,.boost,.s,.p,.mem,.mem_rsp,.stats,.l2_hits,.slc_hits,.prefetched);
     assign cpu.ar.id[6:4]=0;
     assign cpu.aw.id[6:4]=0;

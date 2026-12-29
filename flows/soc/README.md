@@ -2,7 +2,7 @@
 
 下文表格和随附 CSV 记录六级版 `3a7ff42`。当前命令运行八级版，见[当前前端复测](../compare/HYBRID.md)。
 
-在项目根目录运行。沿用 [CPU 对比环境](../compare/README.md) 的工具链和子模块。仅做互连测试可运行 `make test-fabric`。启动图形程序见 [Linux 游戏](../../sw/linux/demo/README.md)。
+在项目根目录运行。沿用 [CPU 对比环境](../compare/README.md) 的工具链和子模块。仅做互连测试可运行 `make test-fabric`。运行 `make test-l3` 比较直接映射和双路版本，包含 384 KiB 连续工作集、地址冲突和 DMA 失效测试。启动图形程序见 [Linux 游戏](../../sw/linux/demo/README.md)。
 
 ```sh
 make test-soc
@@ -10,13 +10,14 @@ make bench-soc JOBS=5
 python3 flows/soc/report.py
 ```
 
-第一条验证背压、ID 路由、冲突回填、错误、预取和 DMA 数据。第二条重跑 29 组配置，每组 20 个程序，写入 `build/soc/soc.csv` 并打印报告。第三条独立读取仓库内的[已测数据](soc.csv)。脚本核对[参考镜像](../compare/pipeline.csv)的 SHA-256、退休数和 CRC，并检查 1 周期空载 P0 与[八级 CPU 基线](../compare/hybrid.csv)逐项同周期。
+第一条验证背压、ID 路由、冲突回填、错误、预取和 DMA 数据。第二条重跑 33 组配置，每组 20 个程序，写入 `build/soc/soc.csv` 并打印报告。第三条独立读取仓库内的[已测数据](soc.csv)。脚本核对[参考镜像](../compare/pipeline.csv)的 SHA-256、退休数和 CRC，并检查 1 周期空载 P0 与[八级 CPU 基线](../compare/hybrid.csv)逐项同周期。
 
 ## 接入硬件
 
 先读入 `rtl/filelist.f`，再读 `rtl/soc/filelist.f`，顶层为 [exn_soc](../../rtl/soc/exn_soc.sv)。独立 CPU 仍用原 Verilog 文件列表。SoC 关闭原 CPU 阻塞式 L2。
 
 - P0 包含 CPU、DMA、GPU、NPU 四个端口，按此顺序编号 0 到 3。外存与 64 KiB 非缓存共享 SRAM（`0x50000000–0x5000ffff`）独立轮询仲裁。GPU/NPU 接入 [req_t/rsp_t](../../rtl/soc/exn_bus_pkg.sv)，测试使用流量发生器。使用 32 位 AXI4 INCR 子集，设备发起对齐整字突发，遵守 4 KiB 边界，每端口最多各一笔在途读和写。设备 ID 用低 4 位，外存必须原样返回 7 位 ID，高 3 位标识端口或预取槽 4 到 7。
+- `exn_soc` 新选项 `SLC_TWO_WAY=1` 同时查两路，每路四银行，每组轮换分配，成功回填才推进替换位。两路都监听写失效，未新增 L1 硬件一致性。每路容量为 `16 × 2^SLC_BITS` 字节，取 13 或 14 时总容量为 256 或 512 KiB。新增配置 `l3_256x2`、`l3_512x2` 和 `wide` 都用 8 KiB L1，见[复测](../int8/README.md)。
 - 基准配置 `p1` 固定 CPU I/D L1 各 4 KiB，私有 64 KiB L2 和共享 256 KiB L3（SLC）并行查找。两者都是四银行、直接映射、16 字节行的读缓存。仅缓存 `0x80000000–0x83ffffff` 内整行对齐的四拍读。写入使对应行失效，冲突中的回填和错误响应不入缓存。重复非零步长触发低优先级页内预取。四个需求读槽按端口分配，另有四个预取槽，单 CPU 仍只有一个需求读槽。
 - [配置](build.sh)中 `L2_BITS`、`SLC_BITS` 是行数的以 2 为底的对数，0 表示旁路。P0 还关闭 `PREFETCH`。`l2` 只开 L2，`caches` 加 SLC，`p1` 再加预取。`wide` 和 `large` 将 P1 的 I/D 分别扩到各 8 和 16 KiB。当前 SoC 默认值为 `wide`。显示控制器走本地通路，以下压力测试中没有提交画面。
 

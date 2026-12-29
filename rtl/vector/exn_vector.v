@@ -1,10 +1,12 @@
 // Experimental RVV integer subset. EX owns inst/rs1/rs2 until release.
 // Four arithmetic elements per cycle, one outstanding scalar LSU transfer.
-// Only LMUL=1 and EEW=SEW. Inactive mask and tail elements are preserved.
+// LMUL=1 or fractional, EEW=SEW for memory. Inactive mask and tail elements are preserved.
 module exn_vector (
     input clk, rst, valid, finish, enabled,
     input [31:0] inst, rs1, rs2,
     input [3:0] vstart,
+    input [1:0] vxrm,
+    output reg saturated,
     output reg [4:0] vl,
     output [31:0] vtype,
     output legal, done,
@@ -18,10 +20,10 @@ module exn_vector (
     input [1:0] error,
     input [31:0] rdata
 );
-    localparam IDLE=2'd0, RUN=2'd1, WAIT_RESP=2'd2, DONE=2'd3;
-    reg [1:0] state;
+    localparam IDLE=3'd0, RUN=3'd1, WAIT_RESP=3'd2, DONE=3'd3, WRITE_HI=3'd4;
+    reg [2:0] state;
     reg [127:0] vr [0:31];
-    reg [127:0] result;
+    reg [127:0] result, high;
     reg [7:0] vtype_lo;
     reg vill;
     reg [3:0] pos;
@@ -34,8 +36,12 @@ module exn_vector (
     wire ivli = inst[31:30] == 3;
     wire [31:0] requested = !inst[31] ? {21'b0,inst[30:20]} :
                             ivli ? {22'b0,inst[29:20]} : rs2;
-    wire bad_type = |requested[31:8] || requested[5:3] > 2 || |requested[2:0];
-    wire [4:0] max_vl = 5'd16 >> requested[4:3];
+    // ELEN=32 permits mf2 for e8/e16 and mf4 for e8.
+    wire [2:0] frac = 3'd0 - requested[2:0];
+    wire bad_type = |requested[31:8] || requested[5:3] > 2 ||
+                    frac > 2 || (frac + requested[5:3]) > 2;
+    wire [4:0] max_vl = 5'd16 >> (requested[5:3] + frac);
+    wire pair = vtype_lo[2:0] == 0;
     wire [31:0] avl = ivli ? {27'b0,vs1} : vs1 != 0 ? rs1 :
                       vd != 0 ? 32'hffffffff : {27'b0,vl};
     wire [1:0] sew = vtype_lo[4:3];
@@ -60,8 +66,37 @@ module exn_vector (
     end
     wire alu_ok = op == 7'h57 && (mul ? (fn == 6'h25 || fn == 6'h2d) :
                   ((form == 0 || vi || form == 4) && supported));
+    // Mixed-width instructions use a single element pipeline. A 2-register
+    // group always starts on an even register. Widening may alias only the
+    // high half and narrowing only the low half (RVV overlap rules).
+    wire opv = op == 7'h57;
+    wire integer_form = form == 0 || vi || form == 4;
+    wire widen = opv && mul && (fn == 6'h38 || fn == 6'h3a || fn == 6'h3b ||
+                 fn == 6'h3c || fn == 6'h3d || (fn == 6'h3e && form == 6) || fn == 6'h3f);
+    wire narrow = opv && integer_form && (fn == 6'h2e || fn == 6'h2f);
+    wire scale = opv && integer_form && (fn == 6'h2a || fn == 6'h2b);
+    wire frac_mul = opv && (form == 0 || form == 4) && fn == 6'h27;
+    wire ext = opv && form == 2 && fn == 6'h12 &&
+               ((vs1[4:1] == 3 && sew >= 1) || (vs1[4:1] == 2 && sew == 2));
+    wire wide_sum = opv && form == 0 && (fn == 6'h30 || fn == 6'h31) && sew < 2;
+    wire reduce = wide_sum || (opv && form == 2 && fn < 8);
+    wire special = widen || narrow || scale || frac_mul || ext || reduce;
+    wire wide_ok = widen && sew < 2 && (!pair || !vd[0]) &&
+                   vd != vs2 && (form == 6 || vd != vs1);
+    wire narrow_ok = narrow && sew < 2 &&
+                     (!pair || (!vs2[0] && vd != (vs2 | 5'd1))) &&
+                     (form != 0 || (vs1 != vs2 && (!pair || vs1 != (vs2 | 5'd1))));
+    wire special_ok = wide_ok || narrow_ok || scale || frac_mul ||
+                      (ext && vd != vs2) || (reduce && vstart == 0);
+`ifdef EXN_DP4A
+    // CUSTOM-0: signed dot of four byte pairs added to each e32 destination.
+    wire dot = op == 7'h0b && form == 0 && fn == 0 && sew == 2;
+`else
+    wire dot = 1'b0;
+`endif
     assign legal = enabled && (cfg ? (!inst[31] || ivli || inst[31:25] == 7'h40) :
-                   !vill && (mem_ok || alu_ok) && (vm || vd != 0 || store || (alu_ok && cmp)));
+                   !vill && (mem_ok || alu_ok || special_ok || dot) &&
+                   (vm || vd != 0 || store || reduce || (alu_ok && cmp)));
     assign done = state == DONE;
     assign waiting = state == WAIT_RESP;
     assign index = pos;
@@ -95,6 +130,9 @@ module exn_vector (
     wire [31:0] width_mask = sew == 0 ? 255 : sew == 1 ? 65535 : 32'hffffffff;
     wire [31:0] lane_data [0:3];
     genvar lane;
+`ifdef EXN_DP4A
+    genvar j;
+`endif
     generate for (lane=0;lane<4;lane=lane+1) begin : lanes
         wire [3:0] n = pos + lane[3:0];
         wire [31:0] x = element(a,n,sew);
@@ -129,8 +167,89 @@ module exn_vector (
                 default: z = mul ? x*y + (fn == 6'h2d ? element(old,n,sew) : 0) : x << sh;
             endcase
         end
+`ifdef EXN_DP4A
+        wire signed [15:0] product [0:3];
+        for (j=0;j<4;j=j+1) begin : bytes
+            assign product[j] = $signed(x[j*8+:8]) * $signed(y[j*8+:8]);
+        end
+        wire [31:0] dot_value = element(old,n,sew) +
+            {{16{product[0][15]}},product[0]} + {{16{product[1][15]}},product[1]} +
+            {{16{product[2][15]}},product[2]} + {{16{product[3][15]}},product[3]};
+        assign lane_data[lane] = dot ? dot_value : z;
+`else
         assign lane_data[lane] = z;
+`endif
     end endgenerate
+
+    function [127:0] put;
+        input [127:0] data;
+        input [3:0] n;
+        input [1:0] width;
+        input [31:0] value_in;
+        begin
+            put = data;
+            case (width)
+                0: put[n*8+:8] = value_in[7:0];
+                1: put[n[2:0]*16+:16] = value_in[15:0];
+                default: put[n[1:0]*32+:32] = value_in;
+            endcase
+        end
+    endfunction
+
+    wire upper = sew == 0 ? pos[3] : pos[2];
+    wire [127:0] extra = vr[{narrow ? vs2[4:1] : vd[4:1],1'b1}];
+    wire [1:0] src_width = narrow ? sew+1'b1 : ext ? (vs1[1] ? sew-1'b1 : 0) : sew;
+    wire [1:0] dst_width = (widen || wide_sum) ? sew+1'b1 : sew;
+    wire [31:0] x0 = element(narrow && upper ? extra : a,pos,src_width);
+    wire [31:0] y0 = form[2] || vi ? scalar & width_mask : element(b,pos,sew);
+    wire signed [31:0] xs = extend_signed(x0,src_width);
+    wire signed [31:0] ys = extend_signed(y0,sew);
+    wire [31:0] acc = element(upper ? high : result,pos,dst_width);
+    // vwmulsu signs vs2. vwmaccsu signs vs1/rs1, vwmaccus signs vs2.
+    wire sign_x = fn == 6'h3a || fn == 6'h3b || fn == 6'h3d || fn == 6'h3e;
+    wire sign_y = fn == 6'h3b || fn == 6'h3d || fn == 6'h3f;
+    wire [31:0] wx = sign_x ? xs : x0;
+    wire [31:0] wy = sign_y ? ys : y0;
+    wire [31:0] wide_result = wx * wy + (fn[2] ? acc : 0);
+
+    // Fixed-point rounding uses the guard, sticky and retained low bits.
+    wire [4:0] shift_mask = src_width == 0 ? 7 : src_width == 1 ? 15 : 31;
+    wire [4:0] distance = frac_mul ? shift_mask : y0[4:0] & shift_mask;
+    wire signed [63:0] frac_product = xs * ys;
+    wire signed [63:0] scaled_input = frac_mul ? frac_product :
+        fn[0] ? {{32{xs[31]}},xs} : {32'b0,x0};
+    wire signed [63:0] shifted = scaled_input >>> distance;
+    wire [31:0] discarded = scaled_input[31:0] & ((32'd1 << distance)-1);
+    wire [31:0] guard_bit = (32'd1 << distance) >> 1;
+    wire guard_set = |(discarded & guard_bit);
+    wire sticky = |(discarded & ~guard_bit);
+    wire increment = vxrm == 0 ? guard_set :
+                     vxrm == 1 ? guard_set && (sticky || shifted[0]) :
+                     vxrm == 3 && !shifted[0] && |discarded;
+    wire signed [63:0] rounded = shifted + $signed({63'b0,increment});
+    wire signed [63:0] ceiling = $signed({32'b0,width_mask}) >>> fn[0];
+    wire signed [63:0] floor_val = fn[0] ? ~ceiling : 64'sd0;
+    wire saturate = (narrow || frac_mul) && (rounded > ceiling || rounded < floor_val);
+    wire [31:0] fixed_result = !saturate ? rounded[31:0] :
+                               rounded > ceiling ? ceiling[31:0] : floor_val[31:0];
+
+    wire [31:0] seed = element(pos == 0 ? b : result,0,dst_width);
+    wire signed [31:0] signed_seed = extend_signed(seed,sew);
+    reg [31:0] folded;
+    always @* begin
+        case (fn)
+            1: folded = seed & x0;
+            2: folded = seed | x0;
+            3: folded = seed ^ x0;
+            4: folded = seed < x0 ? seed : x0;
+            5: folded = signed_seed < xs ? seed : x0;
+            6: folded = seed > x0 ? seed : x0;
+            7: folded = signed_seed > xs ? seed : x0;
+            default: folded = seed + (wide_sum && fn[0] ? xs : x0);
+        endcase
+    end
+    wire [31:0] special_value = widen ? wide_result :
+        ext ? (vs1[0] ? xs : x0) : fixed_result;
 
     // The address and store payload remain stable until an element completes.
     assign size = {1'b0,sew};
@@ -143,15 +262,16 @@ module exn_vector (
     assign req = state == RUN && mem && active && !misaligned;
     wire accepted = req && ready;
     wire returned = (accepted || waiting) && response;
-    wire [4:0] next = {1'b0,pos} + (mem ? 5'd1 : 5'd4);
+    wire [4:0] next = {1'b0,pos} + ((mem || special) ? 5'd1 : 5'd4);
 
     // Accumulate before writeback so destination/source aliases are safe.
-    reg [127:0] updated;
+    reg [127:0] updated, updated_high;
     integer i;
     reg [3:0] idx;
     reg [31:0] value;
     always @* begin
         updated = result;
+        updated_high = high;
         for (i=0;i<4;i=i+1) begin
             idx = pos + i[3:0];
             value = mem ? loaded : lane_data[i];
@@ -165,6 +285,14 @@ module exn_vector (
                 endcase
             end
         end
+        if (special) begin
+            updated = result;
+            if (reduce) updated = put(result,0,dst_width,active ? folded : seed);
+            else if (active) begin
+                if (widen && upper) updated_high = put(high,pos,dst_width,special_value);
+                else updated = put(result,pos,dst_width,special_value);
+            end
+        end
     end
 
     always @(posedge clk) begin
@@ -175,13 +303,16 @@ module exn_vector (
             vtype_lo <= 0;
             pos <= 0;
             fault <= 0;
+            saturated <= 0;
         end else if (finish) begin
             state <= IDLE;
             fault <= 0;
+            saturated <= 0;
         end else case (state)
             IDLE: if (valid && legal) begin
                 pos <= vstart;
                 result <= old;
+                high <= extra;
                 if (cfg) begin
                     vill <= bad_type;
                     vtype_lo <= bad_type ? 0 : requested[7:0];
@@ -197,14 +328,20 @@ module exn_vector (
                     state <= DONE;
                 end else if (!mem || !active || returned) begin
                     result <= updated;
+                    high <= updated_high;
+                    if (active && saturate) saturated <= 1;
                     if (next >= vl) begin
                         if (!store) vr[vd] <= updated;
-                        state <= DONE;
+                        state <= widen && pair ? WRITE_HI : DONE;
                     end else begin
                         pos <= next[3:0];
                         state <= RUN;
                     end
                 end else if (accepted) state <= WAIT_RESP;
+            end
+            WRITE_HI: begin
+                vr[vd | 5'd1] <= high;
+                state <= DONE;
             end
             default: state <= DONE;
         endcase

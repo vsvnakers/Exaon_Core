@@ -2,7 +2,7 @@
 
 - Develop and commit on `dev`. Keep `core/e1`, `core/e2` and `core/p1` at their tagged snapshots. Use detached worktrees for comparisons. See `docs/versions.md`.
 - Start with `docs/architecture.md`. The current RV32IMAC core uses eight stages (IF, PD, ID, EX, MEM, MR, WB, COMMIT) and in-order dual issue. Slot 2 handles integer ALU operations and conditional branches.
-- Keep the experimental RV32 vector subset opt-in (EXN_VECTOR). Run `make test-vector bench-vector TOOLCHAIN=llvm` and see `docs/vector.md`. Do not advertise V or Zve32x until the full extension is implemented and verified.
+- Keep the experimental RV32 vector subset opt-in (EXN_VECTOR). Keep CUSTOM-0 dot products optional (EXN_DP4A). Run `make test-int8 bench-vector TOOLCHAIN=llvm` or `make docker-int8` and see `flows/int8/README.md`. Do not advertise V or Zve32x until the full extension is implemented and verified.
 - For memory-system work use `rtl/soc/exn_soc.sv`, `make test-soc` and `make bench-soc`. See `flows/soc/README.md` for software ownership rules. Keep the Verilog-only CPU flow independent.
 - The SoC defaults to 8 KiB per L1. Run `make test-video test-warp test-seip` for graphics, compute loads and interrupt isolation. Run `make linux-image` then `make bench-video` for the Linux game. See `flows/video/README.md`.
 - Check SRAM inference with `make check-banks` and verify physical timing with the target memories. Use `flows/openroad/measure.sh` then `close.sh` on both designs. Keep Zba/Zbb optional.

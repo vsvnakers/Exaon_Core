@@ -27,6 +27,9 @@ profiles = [("p0", 0, 1), ("p0", 0, 12), ("p0", 1, 12),
 profiles.extend((v, mode, 12) for v in ("boot0", "boot1", "boot8") for mode in (5, 6, 7, 8))
 
 
+profiles.extend((v, mode, 12) for v in ("l3_256x2", "l3_512x2") for mode in (0, 1))
+
+
 def run(job):
     c, (v, busy, delay) = job
     image = root / "build/compare/images" / (c["test"] + ".bin")

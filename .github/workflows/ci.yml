@@ -44,13 +44,14 @@ jobs:
           make doctor test-core test-zb TOOLCHAIN=llvm SEEDS=0
 
       - name: Check optional RV32 vector subset with LLVM
-        run: make test-vector TOOLCHAIN=llvm SEEDS=0
+        run: make test-int8 TOOLCHAIN=llvm SEEDS=0
 
       - name: Elaborate Verilog-2005 with Icarus
         run: |
           iverilog -g2005 -s exn_axi4_top -tnull -f rtl/filelist.f
           iverilog -g2005 -DEXN_ZBA_ZBB -s exn_axi4_top -tnull -f rtl/filelist.f
           iverilog -g2005 -DEXN_VECTOR -s exn_axi4_top -tnull -f rtl/filelist.f
+          iverilog -g2005 -DEXN_VECTOR -DEXN_DP4A -s exn_axi4_top -tnull -f rtl/filelist.f
           make test-cache test-l2 test-fpga
 
       - name: Exercise the optional SystemVerilog SoC, DMA and concurrent memory ports

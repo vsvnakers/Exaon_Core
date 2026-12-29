@@ -2,6 +2,8 @@ module exn_csr (
 `ifdef EXN_VECTOR
     input wire [4:0] vector_vl,
     input wire [31:0] vector_type,
+    output reg [1:0] vector_round,
+    input wire vector_sat,
     input wire vector_update,
     input wire [3:0] vector_restart,
     output reg [3:0] vector_start,
@@ -134,6 +136,24 @@ module exn_csr (
     wire       ir_ok        = (priv == PRIV_M) || (mcounteren[2] && ((priv == PRIV_S) || scounteren[2]));
 
 `ifdef EXN_VECTOR
+    reg sat_sticky;
+    wire write_vcsr = csr_we && (csr_addr == 12'h008 || csr_addr == 12'h009 ||
+                                csr_addr == 12'h00a || csr_addr == 12'h00f);
+    always @(posedge clk) begin
+        if (rst) begin
+            sat_sticky <= 0;
+            vector_round <= 0;
+        end else if (vector_update) begin
+            sat_sticky <= sat_sticky | vector_sat;
+        end else if (write_vcsr) begin
+            case (csr_addr)
+                12'h009: sat_sticky <= csr_next[0];
+                12'h00a: vector_round <= csr_next[1:0];
+                12'h00f: {vector_round,sat_sticky} <= csr_next[2:0];
+                default: ;
+            endcase
+        end
+    end
     assign vector_enabled = |mstatus[10:9];
     wire [31:0] status_read = mstatus | {&mstatus[10:9],31'b0};
     always @(posedge clk) begin
@@ -150,6 +170,9 @@ module exn_csr (
         csr_rdata  = 32'b0;
         case (csr_addr)
 `ifdef EXN_VECTOR
+            12'h009: begin csr_rdata = {31'b0,sat_sticky}; csr_exists = vector_enabled; end
+            12'h00a: begin csr_rdata = {30'b0,vector_round}; csr_exists = vector_enabled; end
+            12'h00f: begin csr_rdata = {29'b0,vector_round,sat_sticky}; csr_exists = vector_enabled; end
             12'h008: begin csr_rdata = {28'b0,vector_start}; csr_exists = vector_enabled; end
             12'hc20: begin csr_rdata = {27'b0,vector_vl}; csr_exists = vector_enabled; end
             12'hc21: begin csr_rdata = vector_type; csr_exists = vector_enabled; end
@@ -271,7 +294,7 @@ module exn_csr (
                 minstret <= minstret + {62'd0, retire_count};
 
 `ifdef EXN_VECTOR
-            if (vector_update || (csr_we && csr_addr == 12'h008)) mstatus[10:9] <= 3;
+            if (vector_update || write_vcsr) mstatus[10:9] <= 3;
 `endif
             if (take_exception || take_irq) begin
                 if (trap_to_s) begin
