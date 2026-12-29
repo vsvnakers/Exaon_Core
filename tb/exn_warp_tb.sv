@@ -15,7 +15,7 @@ module exn_warp_tb import exn_bus_pkg::*; ();
     exn_xbar #(.L2_BITS(0),.SLC_BITS(6),.PREFETCH(0)) fabric(
         .clk,.rst(!rst_n),.boost(1'b0),.s,.p,.mem,.mem_rsp,.stats,.slc_hits,
         .l2_hits(),.prefetched());
-    int cycle=0,reads=0;
+    int cycle=0,reads=0,phase=0;
     logic [31:0] source;
     logic [1:0] beat;
     bit sending,inject;
@@ -24,11 +24,11 @@ module exn_warp_tb import exn_bus_pkg::*; ();
     endfunction
     task automatic tick;
         mem_rsp='0;
-        mem_rsp.arready=!sending && cycle%3==1;
-        mem_rsp.rvalid=sending && cycle%5!=2;
+        mem_rsp.arready=!sending && phase%3==1;
+        mem_rsp.rvalid=sending && phase%5!=2;
         mem_rsp.rlast=beat==3; mem_rsp.rid=7'h21;
         mem_rsp.rdata=value(source+4*int'(beat));
-        mem_rsp.rresp=inject && beat==2 ? 2 : 0;
+        mem_rsp.rresp=inject && !source[4] && beat==2 ? 2 : 0;
         #1;
         if (mem.arvalid && mem_rsp.arready) begin
             if (mem.ar.id!=7'h21 || mem.ar.len!=3 || mem.ar.size!=2 || mem.ar.addr[3:0]!=0)
@@ -40,10 +40,13 @@ module exn_warp_tb import exn_bus_pkg::*; ();
             beat++;
         end
         #1; clk=1; #1; clk=0; #1;
+        phase++;
         if (++cycle>3000) $fatal(1,"timeout");
     endtask
     task automatic gather(input int base,stride,mask,n,words,errors,external_reads);
         int start,before_reads;
+        // Use identical address/data stall phases for every sample.
+        phase=0;
         start=cycle; before_reads=reads;
         if (!ready) $fatal(1,"busy");
         active=mask;
@@ -51,6 +54,10 @@ module exn_warp_tb import exn_bus_pkg::*; ();
         valid=1; tick(); valid=0; address='0; active=0;
         while (!done) tick();
         repeat (3) tick();
+        // Two descriptor cycles, then one address and four data beats
+        // per line. No idle selection cycle between consecutive lines.
+        if (cycle-start-3-int'(stalls)!=2+($test$plusargs("BASELINE") ? 6 : 5)*n)
+            $fatal(1,"unexpected gather bubble for %0d lines",n);
         if (!done || ready || fault!=errors || int'(lines)!=n || int'(unique_words)!=words ||
             reads-before_reads!=external_reads)
             $fatal(1,"fault=%x lines=%d distinct=%d external=%d",fault,lines,unique_words,reads-before_reads);
@@ -74,6 +81,18 @@ module exn_warp_tb import exn_bus_pkg::*; ();
         gather(0,0,0,0,0,0,0);
         inject=1; gather('h80003000,0,7,1,1,7,1);
         inject=0; gather('h80003000,0,7,1,1,0,1);
+        // Interleave two groups, with duplicates. Only the first line
+        // faults, and the second line must keep its own lane routing.
+        inject=1;
+        for (int i=0;i<32;i++) address[i]=32'h80004000+(i%2)*16+((i/2)%4)*4;
+        active=32'hffff00ff; valid=1; tick(); valid=0; address='0; active=0;
+        while (!done) tick();
+        if (fault!=32'h55550055 || lines!=2 || unique_words!=8)
+            $fatal(1,"mixed gather fault=%x",fault);
+        for (int i=1;i<32;i+=2)
+            if ((i<8 || i>=16) && result[i]!==value(32'h80004010+((i/2)%4)*4))
+                $fatal(1,"wrong response mask for lane %d",i);
+        accept=1; tick(); accept=0;
         $display("PASS masked gather, broadcast, SLC hit, fault isolation and retry");
         $finish;
     end

@@ -209,12 +209,16 @@ test-seip:
 	iverilog -g2012 -s exn_seip_tb -o build/video/seip rtl/core/exn_csr.v tb/exn_seip_tb.sv
 	vvp build/video/seip
 
+WARP_RTL ?= rtl/gpu/exn_warp_load.sv
 .PHONY: test-warp
 test-warp:
 	mkdir -p build/video
 	$(VERILATOR) --binary --timing -j 4 --top-module exn_warp_tb --Mdir build/video/warp \
-		rtl/cache/exn_sram_bank.v -f rtl/soc/filelist.f rtl/gpu/exn_warp_load.sv tb/exn_warp_tb.sv
-	build/video/warp/Vexn_warp_tb
+		rtl/cache/exn_sram_bank.v -f rtl/soc/filelist.f $(WARP_RTL) tb/exn_warp_tb.sv
+	build/video/warp/Vexn_warp_tb $(WARP_ARGS)
+	$(VERILATOR) --binary --timing -j 4 --top-module exn_warp_soc_tb --Mdir build/video/warp_soc \
+		-f rtl/filelist.f -f rtl/soc/filelist.f $(WARP_RTL) tb/exn_warp_soc_tb.sv
+	build/video/warp_soc/Vexn_warp_soc_tb
 
 .PHONY: test-fpga fpga-hello
 define fpga_image

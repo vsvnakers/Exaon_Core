@@ -14,7 +14,7 @@ module exn_warp_load import exn_bus_pkg::*; (
     typedef enum logic [2:0] {IDLE,SELECT_LINE,SEND,RECEIVE,RETURN_DATA} state_t;
     state_t state;
     logic [31:0][31:0] addr;
-    logic [31:0] pending,group,match_word,invalid;
+    logic [31:0] pending,group,return_mask,match_word,invalid;
     logic [27:0] selected,line;
     logic [1:0] beat;
     wire [31:0] leader=pending & (~pending+1);
@@ -24,7 +24,7 @@ module exn_warp_load import exn_bus_pkg::*; (
             if (leader[i]) selected |= addr[i][31:4];
             invalid[i]=address[i][31:26]!=6'b100000 || address[i][1:0]!=0;
             group[i]=pending[i] && addr[i][31:4]==line;
-            match_word[i]=group[i] && addr[i][3:2]==beat;
+            match_word[i]=return_mask[i] && addr[i][3:2]==beat;
         end
         gpu='0;
         gpu.arvalid=state==SEND;
@@ -47,16 +47,21 @@ module exn_warp_load import exn_bus_pkg::*; (
                 state<=|pending ? SEND : RETURN_DATA;
             end
             SEND: if (gpu_rsp.arready) begin
+                // Retire lanes from request selection on AR acceptance.
+                // Keep their response routing separate while the priority
+                // encoder selects the next line during the current burst.
+                return_mask<=group;
+                pending<=pending & ~group;
                 beat<=0; lines<=lines+1; state<=RECEIVE;
             end else stalls<=stalls+1;
             RECEIVE: if (gpu_rsp.rvalid) begin
                 if (gpu_rsp.rid!=1 || gpu_rsp.rresp!=0 || gpu_rsp.rlast!=(beat==3))
-                    fault<=fault | group;
+                    fault<=fault | return_mask;
                 for (int i=0;i<32;i++) if (match_word[i]) result[i]<=gpu_rsp.rdata;
                 if (|match_word) unique_words<=unique_words+1;
                 if (gpu_rsp.rlast) begin
-                    pending<=pending & ~group;
-                    state<=SELECT_LINE;
+                    line<=selected;
+                    state<=|pending ? SEND : RETURN_DATA;
                 end else beat<=beat+1;
             end else stalls<=stalls+1;
             RETURN_DATA: if (accept) state<=IDLE;

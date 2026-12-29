@@ -51,6 +51,37 @@ CPU 使用基址 `0x41000000`，对齐整字访问。写命令由硬件背压保
 
 [测试](../../tb/exn_warp_tb.sv)将模块接到真实交叉互连的 GPU 端口，在小容量 SLC 下验证响应。连续 32 个字产生 8 次行读，再读同一段产生 8 次缓存命中和 0 次外存读。32 路广播需要 1 次行读，16 字节步长需要 32 次。总线目前每拍只有 4 字节，单次只支持一组请求和一条在途行。首要瓶颈是数据供给。
 
+### 从 Vortex 借鉴的请求与响应分离
+
+参考 Vortex 提交 `c2a7277` 的 [SIMT 架构](https://github.com/vortexgpgpu/vortex/blob/c2a7277167bf5a9cfce8bac30a51192b8d7b3f25/docs/designs/microarchitecture.md)、[记分牌](https://github.com/vortexgpgpu/vortex/blob/c2a7277167bf5a9cfce8bac30a51192b8d7b3f25/hw/rtl/core/VX_scoreboard.sv)、[合并器](https://github.com/vortexgpgpu/vortex/blob/c2a7277167bf5a9cfce8bac30a51192b8d7b3f25/hw/rtl/libs/VX_mem_coalescer.sv)和[访存调度](https://github.com/vortexgpgpu/vortex/blob/c2a7277167bf5a9cfce8bac30a51192b8d7b3f25/hw/rtl/libs/VX_mem_scheduler.sv)。
+
+| 设计问题 | Vortex | Exaon 当前取舍 |
+|---|---|---|
+| 如何隐藏指令等待 | 按 warp 检查操作数就绪，仲裁可发射的线程组 | CPU 保持顺序双发射和独立 Zve32x 单元。现有 GPU 客户端没有线程上下文 |
+| 如何路由返回数据 | 保存请求标签、通道掩码和偏移，用于拆分响应 | GPU 每次读一行，锁存一个 32 位返回掩码。偏移来自保留的请求描述符 |
+| 如何准备下一次读 | 请求暂存和返回跟踪分开 | 地址握手时移除已发送的通道，在当前四拍数据返回期间选出下一行，省去每行一拍选择开销 |
+
+`make test-warp` 包含两个平台。下表将 `52193f8` 的旧合并器与新模块放在相同延迟条件下对照。单模块每个描述符从相同的背压相位开始。两版读取相同的缓存行数，校验每个有效通道，并检查跨行错误隔离。数据是 Exaon 的 RTL 仿真周期，没有测 Vortex 的吞吐量。
+
+| 负载 | 旧版周期 | 新版周期 |
+|---|---:|---:|
+| 32 个连续字，冷缓存 | 73 | 64 |
+| 再读同一批，全部命中 | 58 | 50 |
+| 广播同一字 | 11 | 10 |
+| 16 字节步长，32 行 | 290 | 244 |
+| [整机并发](../../tb/exn_warp_soc_tb.sv)，32 次收集 | 11524 | 11523 |
+
+整机平台把模块接到 `exn_soc` 的 GPU 主端口，CPU 连续取 NOP，NPU 同时发读请求。两版 CPU 均退休 1279 条指令，GPU 和 NPU 各发出 640 次读。总线繁忙时，提前选行几乎没有缩短总耗时。该模块仍作为可选外部客户端，默认 SoC 端口和 CPU ISA 保持不变。
+
+在仓库根目录复现实验，两个版本使用相同测试平台。旧版每行需要 6 拍，新版需要 5 拍，另计描述符和总线等待。
+
+```sh
+mkdir -p build/warp-base
+git show 52193f8:rtl/gpu/exn_warp_load.sv > build/warp-base/exn_warp_load.sv
+make test-warp WARP_RTL=build/warp-base/exn_warp_load.sv WARP_ARGS=+BASELINE
+make test-warp
+```
+
 下一步把合并器扩为多组在途请求，支持乱序返回和分银行共享存储，再接入带就绪记分牌的 SIMT 调度器和向量执行单元。建议先测连续加载、转置和归约，再测 FP16 输入、FP32 累加的分块 GEMM。以 [A100 的 SM](https://docs.nvidia.com/cuda/ampere-tuning-guide/) 为参照时，同步记录精度、误差、有效数据量、驻留工作集、频率、面积、功耗以及每周期和每秒的有效工作量。单 CTA 延迟、单 SM 饱和吞吐和整卡平均每 SM 吞吐分列。当前没有可执行算子的计算核心或 A100 实测结果。
 
 ## 面积和时序
