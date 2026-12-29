@@ -22,15 +22,15 @@ module exn_cache_tb;
         .flush(flush), .invalidate(inv), .invalidate_addr(addr)
     );
 
-    reg drq, store, clean, bvalid;
+    reg drq, store, clean, bvalid, fast_load, wb_ready;
     reg [1:0] bresp;
     wire cleaned, wb_valid, wb_last;
     wire [31:0] wb_data;
-    wire dr, dv, dm;
+    wire dr, dv, dm, fast_hit;
     wire [31:0] dw;
     wire [1:0] de;
     exn_dcache #(.SET_BITS(2)) dc (
-        .clk(clk), .rst(rst), .cpu_req_valid(drq), .cpu_req_ready(dr),
+        .clk(clk), .rst(rst), .fast_load(fast_load), .fast_hit(fast_hit), .fast_data(), .cpu_req_valid(drq), .cpu_req_ready(dr),
         .cpu_addr(addr), .cpu_write(store), .cpu_size(3'd2),
         .cpu_wdata(32'h12345678), .cpu_wstrb(4'b0010),
         .cpu_resp_valid(dv), .cpu_rdata(dw), .cpu_resp(de), .flush_req(clean),
@@ -39,11 +39,12 @@ module exn_cache_tb;
         .mem_rd_resp_valid(beat), .mem_rd_resp_last(last),
         .mem_rd_rdata(data), .mem_rd_resp(error), .mem_wr_req_ready(1'b1),
         .mem_wr_wvalid(wb_valid), .mem_wr_wdata(wb_data), .mem_wr_wlast(wb_last),
-        .mem_wr_wready(1'b1), .mem_wr_bvalid(bvalid), .mem_wr_bresp(bresp)
+        .mem_wr_wready(wb_ready), .mem_wr_bvalid(bvalid), .mem_wr_bresp(bresp)
     );
 
     task reset;
         begin
+            fast_load=1; wb_ready=1;
             clean = 0; bvalid = 0; bresp = 0; req = 0; drq = 0; store = 0; ready = 1; beat = 0; last = 0;
             flush = 0; inv = 0; addr = BASE; data = 0; error = 0;
             rst = 1; tick(); rst = 0;
@@ -103,8 +104,9 @@ module exn_cache_tb;
                 tick();
             end
             store = 0; drq = 1; #1;
-            if (dv !== (bad<0)) $fatal(1,"D line installed incorrectly");
-            if (dv && dw !== (100+off+(write ? 32'h5600 : 0))) $fatal(1,"D store merge");
+            if (fast_hit !== (bad<0)) $fatal(1,"D line installed incorrectly");
+            tick(); drq=0; #1;
+            if (bad<0 && dw !== (100+off+(write ? 32'h5600 : 0))) $fatal(1,"D store merge");
         end
     endtask
 
@@ -116,6 +118,13 @@ module exn_cache_tb;
                 if (wb_valid) begin
                     if (wb_data !== 100+words+(words==0 ? 32'h5600 : 0) ||
                         wb_last !== (words==3)) $fatal(1,"writeback data");
+                    wb_ready=0;
+                    repeat(3) begin
+                        tick();
+                        if (!wb_valid || wb_data !== 100+words+(words==0 ? 32'h5600 : 0) ||
+                            wb_last !== (words==3)) $fatal(1,"stalled writeback changed");
+                    end
+                    wb_ready=1;
                     words=words+1;
                 end
                 tick();
@@ -125,7 +134,7 @@ module exn_cache_tb;
             bvalid=0;
             if (!cleaned || words!=4) $fatal(1,"incomplete clean");
             flush=1; tick(); flush=0; drq=1; #1;
-            if (dv !== (fail!=0)) $fatal(1,"clean invalidation lost dirty data or retained clean line");
+            if (fast_hit !== (fail!=0)) $fatal(1,"clean invalidation lost dirty data or retained clean line");
         end
     endtask
 
@@ -142,6 +151,19 @@ module exn_cache_tb;
             reset(); ic_fill(off,0,-1,2);
         end
         reset(); dc_fill(0,-1,1);
+        // One hit each clock, followed by a blocking PTW/AMO-style read.
+        drq=1;
+        for (off=0;off<4;off=off+1) begin
+            addr=BASE+4*off; #1;
+            if (!dr || !fast_hit || dv) $fatal(1,"pipelined read handshake");
+            tick();
+            if (dw !== 100+off+(off==0 ? 32'h5600 : 0)) $fatal(1,"hit beat");
+        end
+        fast_load=0; addr=BASE+8; #1;
+        if (dv || fast_hit || !dr) $fatal(1,"blocking read accepted early");
+        tick(); drq=0; #1;
+        if (!dv || dr || dw!==102) $fatal(1,"blocking read response");
+        tick(); fast_load=1;
         clean_line(1); // failed response must preserve the dirty line
         clean_line(0); // retry writes the same data, then invalidates
         $display("PASS failed clean, retry and invalidation");

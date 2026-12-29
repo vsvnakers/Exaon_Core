@@ -211,10 +211,35 @@ module exn_core_tb #(
             $fatal(1, "Outstanding fetch without four reserved halfwords");
     end
 
-    // A product and its original instruction must reach WB together.
-    wire wb_is_mul = dut.u_core.wb_valid &&
-                     dut.u_core.wb_inst[6:0] == 7'h33 &&
-                     dut.u_core.wb_inst[31:25] == 7'h01 && !dut.u_core.wb_inst[14];
+    // Check both unconditionally advancing return boundaries and the
+    // branch annul path. A killed younger ALU must never reach MEM.
+    bit tracking, expect_mr, expect_mr2, expect_wb, expect_wb2, annulled;
+    logic [31:0] expected_mr_pc, expected_wb_pc;
+    always @(posedge clk) begin
+        tracking <= rst_n;
+        if (rst_n && tracking) begin
+            if (dut.u_core.mr_valid != expect_mr || dut.u_core.mr2_valid != expect_mr2 ||
+                (expect_mr && dut.u_core.mr_pc != expected_mr_pc))
+                $fatal(1, "MEM/MR mismatch");
+            if (dut.u_core.wb_valid != expect_wb || dut.u_core.wb2_valid != expect_wb2 ||
+                (expect_wb && dut.u_core.wb_pc != expected_wb_pc))
+                $fatal(1, "MR/WB mismatch");
+            if (annulled && (dut.u_core.mem2_valid || dut.u_core.pd_valid || dut.u_core.id_valid))
+                $fatal(1, "Redirect preserved younger instructions");
+        end
+        expect_mr <= dut.u_core.mem_transfer;
+        expect_mr2 <= dut.u_core.mem_transfer && dut.u_core.mem2_valid;
+        expected_mr_pc <= dut.u_core.mem_pc;
+        expect_wb <= dut.u_core.mr_valid;
+        expect_wb2 <= dut.u_core.mr2_valid;
+        expected_wb_pc <= dut.u_core.mr_pc;
+        annulled <= dut.u_core.redirect && dut.u_core.ex2_valid && !dut.u_core.ex2_branch;
+    end
+
+    // A product and its original instruction must reach MR together.
+    wire mr_is_mul = dut.u_core.mr_valid &&
+                     dut.u_core.mr_inst[6:0] == 7'h33 &&
+                     dut.u_core.mr_inst[31:25] == 7'h01 && !dut.u_core.mr_inst[14];
     always @(posedge clk) begin
         if (rst_n && retire2_valid_o && (!retire_valid || retire_trap || retire_ebreak ||
             retire2_pc_o != retire_pc + (retire_inst[1:0] == 3 ? 4 : 2) ||
@@ -223,22 +248,24 @@ module exn_core_tb #(
         if (rst_n && dut.u_core.u_ifetch.q_count > 8) $fatal(1, "IF queue overflow");
         if (rst_n && ((dut.u_core.ex2_valid && !dut.u_core.ex_valid) ||
                       (dut.u_core.mem2_valid && !dut.u_core.mem_valid) ||
+                      (dut.u_core.pd2_valid && !dut.u_core.pd_valid) ||
+                      (dut.u_core.mr2_valid && !dut.u_core.mr_valid) ||
                       (dut.u_core.wb2_valid && !dut.u_core.wb_valid) ||
                       (dut.u_core.commit2_valid && !dut.u_core.commit_valid)))
             $fatal(1, "Orphaned second slot");
         if (rst_n && dut.u_core.late3 &&
-            (dut.u_core.wb_tag == 0 || dut.u_core.wb_tag != dut.u_core.ex2_inst[19:15]))
+            (dut.u_core.mr_tag == 0 || dut.u_core.mr_tag != dut.u_core.ex2_inst[19:15]))
             $fatal(1, "Missing slot 2 late rs1");
         if (rst_n && dut.u_core.late4 &&
-            (dut.u_core.wb_tag == 0 || dut.u_core.wb_tag != dut.u_core.ex2_inst[24:20]))
+            (dut.u_core.mr_tag == 0 || dut.u_core.mr_tag != dut.u_core.ex2_inst[24:20]))
             $fatal(1, "Missing slot 2 late rs2");
-        if (rst_n && dut.u_core.mul_done != wb_is_mul)
-            $fatal(1, "Multiplier/WB mismatch at pc=%h", dut.u_core.wb_pc);
+        if (rst_n && dut.u_core.mul_done != mr_is_mul)
+            $fatal(1, "Multiplier/MR mismatch at pc=%h", dut.u_core.mr_pc);
         if (rst_n && dut.u_core.ex_late1 &&
-            (dut.u_core.wb_tag == 0 || dut.u_core.wb_tag != dut.u_core.ex_inst[19:15]))
+            (dut.u_core.mr_tag == 0 || dut.u_core.mr_tag != dut.u_core.ex_inst[19:15]))
             $fatal(1, "Missing late rs1 at pc=%h", dut.u_core.ex_pc);
         if (rst_n && dut.u_core.ex_late2 &&
-            (dut.u_core.wb_tag == 0 || dut.u_core.wb_tag != dut.u_core.ex_inst[24:20]))
+            (dut.u_core.mr_tag == 0 || dut.u_core.mr_tag != dut.u_core.ex_inst[24:20]))
             $fatal(1, "Missing late rs2 at pc=%h", dut.u_core.ex_pc);
     end
 
@@ -266,7 +293,7 @@ module exn_core_tb #(
         perf_mul_pair_o <= dut.u_core.ex_transfer && dut.u_core.ex_mul &&
                            dut.u_core.mem_valid && dut.u_core.mem_mul;
         perf_load_bypass_o <= (dut.u_core.ex_late1 || dut.u_core.ex_late2) &&
-                              dut.u_core.wb_inst[6:0] == 7'h03;
+                              dut.u_core.mr_inst[6:0] == 7'h03;
         perf_scan_o <= (dut.u_core.u_dcache.state == dut.u_core.u_dcache.S_FLUSH_SCAN)
                        && (dut.u_core.u_dcache.flush_ptr == 0);
         perf_flush_o <= dut.u_core.dcache_flush_done;

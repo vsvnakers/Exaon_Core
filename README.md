@@ -8,9 +8,9 @@
 
 Exaon Core is a synthesizable **RV32IMAC + Zicsr + Zifencei** asymmetric dual-issue processor core and minimal Linux-capable SoC with an AXI4 master interface, written in pure Verilog-2001/2005 (`exn_*`). It supports **M/S/U privilege modes**, an **Sv32 MMU** with hardware page-table walking, **CLINT**, **SiFive PLIC**, and **NS16550A UART**, and serves as the scalar compute and control core for an extensible heterogeneous SoC platform.
 
-[中文上手与优化指南](docs/guide-zh.md) · [Pipeline and hazards](docs/architecture.md) · [Benchmark results](flows/compare/RESULTS.md) · [Compiler setup](flows/verilator/README.md)
+[中文上手与优化指南](docs/guide-zh.md) · [Pipeline and hazards](docs/architecture.md) · [Eight-stage measurements](flows/compare/EIGHT.md) · [Earlier results](flows/compare/RESULTS.md) · [Compiler setup](flows/verilator/README.md)
 
-The six-stage core can retire two instructions in order. The older slot handles any supported instruction. The younger slot accepts independent integer operations or a conditional branch. Software uses the standard RV32 ILP32 ABI. Zba/Zbb is an optional build configuration.
+The eight-stage core can retire two instructions in order. The older slot handles any supported instruction. The younger slot accepts independent integer operations or a conditional branch. Software uses the standard RV32 ILP32 ABI. Zba/Zbb is an optional build configuration.
 
 ![Exaon Core SoC & Microarchitecture](docs/assets/exaon_soc_architecture.svg)
 
@@ -23,9 +23,9 @@ The optional [SystemVerilog wrapper](flows/soc/README.md) adds a 4×2 AXI interc
 ## Key Features
 
 - **ISA & Privilege**: **RV32IMAC + Zicsr + Zifencei** with **M/S/U privilege modes**, trap delegation (`medeleg`/`mideleg`), full Supervisor CSRs (`sstatus`/`sie`/`sip`/`stvec`/`sscratch`/`sepc`/`scause`/`stval`/`satp`), PMP (`pmpcfg0`/`pmpaddr0..3`), `SRET`, `SFENCE.VMA`, `WFI`, and 64-bit `mcycle`/`minstret`/`time` counters
-- **6-Stage Pipeline**: In-order `IF -> ID -> EX -> MEM -> WB -> COMMIT` pipeline with full EX/MEM/WB forwarding, 8-halfword `exn_ifetch` prefetch queue + RV32C 16-bit decompressor (`exn_rvc_dec`), and atomic `LR.W`/`SC.W`/`AMO*.W` RMW execution (`exn_amo_alu`)
-- **Branch Prediction**: `exn_bpu` with XOR-indexed 64-entry BTB, 2-bit saturating BHT, 4-entry RAS, and same-cycle predicted-taken fetch redirect
-- **Multiply / Divide**: A stage-indexed scoreboard tracks pending writes. The core accepts independent multiplies on consecutive cycles and forwards load and multiply results from WB to EX. Division uses a blocking 16-iteration radix-4 divider.
+- **8-Stage Pipeline**: In-order `IF -> PD -> ID -> EX -> MEM -> MR -> WB -> COMMIT` pipeline with full EX/MEM/MR/WB forwarding, 8-halfword `exn_ifetch` prefetch queue + RV32C 16-bit decompressor (`exn_rvc_dec`), and atomic `LR.W`/`SC.W`/`AMO*.W` RMW execution (`exn_amo_alu`)
+- **Branch Prediction**: `exn_bpu` with XOR-indexed 128-entry BTB, 2-bit saturating BHT, 4-entry RAS, and same-cycle predicted-taken fetch redirect
+- **Multiply / Divide**: A stage-indexed scoreboard tracks pending writes. The core accepts independent multiplies on consecutive cycles and forwards load and multiply results from MR to EX. Division uses a blocking 16-iteration radix-4 divider.
 - **Sv32 MMU**: `exn_mmu` with 16-entry fully-associative ITLB and 16-entry DTLB, 0-cycle hit pass-through, 4KB/4MB megapage 2-level hardware PTW walking coherently through L1D, and `SUM`/`MXR`/`MPRV`/`A`/`D` checks
 - **Caches**: 2-way set-associative 16B-line L1 I-cache (`exn_icache`) with store snooping and 2-way Write-Back / Write-Allocate L1 D-cache (`exn_dcache`) with uncached MMIO bypass and `FENCE`/`FENCE.I` dirty flush
 - **SoC Peripherals & Bus**: AXI4 master top (`exn_axi4_top`) with concurrent read/write arbitration (`exn_axi_arbiter`), 4-beat INCR bursts, and optional integrated `exn_clint` (`msip`/`mtime`/`mtimecmp`), `exn_plic` (M/S contexts), and `exn_uart16550` (NS16550A with 16B RX FIFO)
@@ -36,7 +36,7 @@ The optional [SystemVerilog wrapper](flows/soc/README.md) adds a 4×2 AXI interc
 
 ```text
 rtl/
-├── core/        # 6-stage core, ifetch, rvc_dec, bpu, decoder, ALU, amo_alu, mul_pipe, div, CSR
+├── core/        # 8-stage core, ifetch, rvc_dec, bpu, decoder, ALU, amo_alu, mul_pipe, div, CSR
 ├── mmu/         # Sv32 MMU with 16-entry ITLB/DTLB and L1D-coherent hardware PTW (exn_mmu)
 ├── cache/       # Banked L1I, write-back L1D and single-port SRAM for L1I and optional L2
 ├── bus/         # Concurrent AXI4 arbiter, router, CLINT, SiFive PLIC, and NS16550A UART

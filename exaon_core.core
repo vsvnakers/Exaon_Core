@@ -20,6 +20,7 @@ filesets:
       - rtl/core/exn_muldiv.v
       - rtl/core/exn_regfile.v
       - rtl/cache/exn_sram_bank.v
+      - rtl/cache/exn_data_bank.v
       - rtl/cache/exn_icache.v
       - rtl/cache/exn_dcache.v
       - rtl/mmu/exn_mmu.v

@@ -44,14 +44,14 @@ Raw `cts.*` files remain available. Inspect `close.log`, `closed.rpt` and `close
 ## Matched cache and video measurements
 
 ```sh
-L1_BITS=7 PPA_DIR="$PWD/build/ram4" bash flows/openroad/measure.sh ic-sram
+L1_BITS=7 PPA_DIR="$PWD/build/ram4" bash flows/openroad/measure.sh l1-sram
 bash flows/openroad/close.sh build/ram4
-L1_BITS=8 PPA_DIR="$PWD/build/ram8" bash flows/openroad/measure.sh ic-sram
+L1_BITS=8 PPA_DIR="$PWD/build/ram8" bash flows/openroad/measure.sh l1-sram
 bash flows/openroad/close.sh build/ram8
 PPA_DIR="$PWD/build/video-ppa" bash flows/openroad/measure.sh video
 bash flows/openroad/close.sh build/video-ppa
 ```
 
-The CPU pair uses the same ABC strash and map script and 5 ns constraint. The `ic-sram` mode replaces the single-port I-cache data banks in a disposable RTL copy with four or eight Nangate45 256×32 FakeRAM macros. The extra depth uses a registered read selector. The optional CPU L2 is off. The asynchronous D-cache read path and tags still use standard cells. Do not compare these areas directly with the historical all-cell results. `video` measures exn_video alone with six 1024×32 FakeRAMs, excluding the CPU MMIO adapter. Check the closed OpenROAD design area with macros included. Yosys standard-cell area alone omits the SRAMs.
+The CPU pair uses the same ABC strash and map script and 5 ns constraint. The `l1-sram` mode maps the two synchronous D-cache ways to four or eight byte-masked FakeRAMs and replaces the single-port I-cache data banks in a disposable RTL copy with four or eight Nangate45 256×32 FakeRAM macros. The extra depth uses a registered read selector. The optional CPU L2 is off. Tags use standard cells. Use `ic-sram` on the six-stage baseline (3a7ff42) to map only L1I, leaving its asynchronous L1D in standard cells. See [matched CPU measurements](../compare/EIGHT.md). Do not compare these areas directly with the historical all-cell results. `video` measures exn_video alone with six 1024×32 FakeRAMs, excluding the CPU MMIO adapter. Check the closed OpenROAD design area with macros included. Yosys standard-cell area alone omits the SRAMs.
 
 FakeRAM provides timing and geometry models for these experiments. A production memory compiler, routing, extracted parasitics and multi-corner timing checks are still required.

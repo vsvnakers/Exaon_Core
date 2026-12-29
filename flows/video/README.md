@@ -1,5 +1,7 @@
 # Star Ferry 图形回归
 
+下文表格和随附 CSV 记录六级版 `3a7ff42`。当前命令运行八级版，见[八级复测](../compare/EIGHT.md)。
+
 从根目录执行。首次构建先按 [Linux 演示](../../sw/linux/demo/README.md) 安装工具并运行 `make linux-image`。旧镜像不含渲染切换和计时代码。
 
 ```sh

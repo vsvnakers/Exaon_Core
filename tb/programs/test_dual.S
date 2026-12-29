@@ -28,6 +28,19 @@ loop:
     bne t6, t2, fail
     li t0, 256
     bne t4, t0, fail
+    # The cold forward branch takes, killing the speculated ALU in slot 2.
+    li t2, 0
+    .balign 16
+    beq zero, zero, skip
+    addi t2, t2, 8
+    j fail
+skip:
+    bnez t2, fail
+    .balign 16
+    bne zero, zero, fail
+    addi t2, t2, 1
+    li t3, 1
+    bne t2, t3, fail
     li s4, 0
     li s5, 0
     .balign 16

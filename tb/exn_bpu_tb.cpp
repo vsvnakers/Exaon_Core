@@ -30,6 +30,8 @@ static uint32_t branch(uint32_t off) {
 
 int main() {
   Vexn_bpu d;
+  d.call_pending = 0;
+  d.pending_link = 0;
   d.rst = 1;
   d.upd_direct = d.upd_backward = 0;
   d.flush = d.upd_valid = d.call_in_ex = 0;
@@ -93,6 +95,12 @@ int main() {
   d.pred2_inst = 0x00028067; // jalr x0,0(x5)
   tick(d);
   expect(d.pred_taken && d.pred2_taken && d.pred2_target == 0x4004, "compressed call bypass");
+  d.call_pending = 1;
+  d.pending_link = 0x123;
+  d.eval();
+  expect(d.pred_taken && d.pred_target == 0x246 && d.pred2_target == 0x246,
+         "younger ID call overrides EX without mutating stack");
+  d.call_pending = 0;
   d.call_in_ex = 0;
   d.eval();
   expect(!d.pred_taken, "stalled call cannot push");

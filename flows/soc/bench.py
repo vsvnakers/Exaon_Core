@@ -11,6 +11,11 @@ root = Path(__file__).resolve().parents[2]
 out = root / "build/soc"
 with (root / "flows/compare/pipeline.csv").open() as f:
     cases = list(csv.DictReader(f))
+with (root / "flows/compare/eight.csv").open() as f:
+    eight = {c["test"]: c for c in csv.DictReader(f)}
+for c in cases:
+    if any(c[k] != eight[c["test"]][k] for k in ("sha256", "retired", "crc")):
+        raise ValueError(f"Eight-stage reference differs from pipeline.csv for {c['test']}")
 if len(cases) != 20 or len({c["test"] for c in cases}) != 20 or cases[0]["test"] != "coremark":
     raise ValueError("expected 20 reference images")
 
@@ -35,7 +40,7 @@ def run(job):
     if (vals["status"] != "0" or vals["retired"] != c["retired"]
             or int(vals["crc"], 16) != int(c["crc"], 16)):
         raise ValueError((job, vals))
-    if (v, busy, delay) == ("p0", 0, 1) and vals["cycles"] != c["ex_cycles"]:
+    if (v, busy, delay) == ("p0", 0, 1) and vals["cycles"] != eight[c["test"]]["ex_cycles"]:
         raise ValueError(f"Unexpected bypass cost for {image}: {vals}")
     print(c["test"], v, busy, delay, vals["cycles"], flush=True)
     return dict(test=c["test"], profile=v, busy=busy, delay=delay, **vals)

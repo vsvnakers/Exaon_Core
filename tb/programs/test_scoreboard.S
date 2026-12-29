@@ -38,7 +38,7 @@ loop:
     mul t1, zero, s1
     bnez t1, fail
 
-    # WB -> EX on each source, signed and unsigned loads, stores and branches.
+    # MR -> EX on each source, signed and unsigned loads, stores and branches.
     lb t0, 0(s2)
     mul t1, t0, s1
     div t2, t1, s1

@@ -19,6 +19,8 @@ module exn_bpu #(
     // EX-stage resolution and training (halfword-aligned PC[31:1] / target[31:1])
     input         upd_valid,
     input         call_in_ex,
+    input         call_pending,
+    input  [30:0] pending_link,
     input  [30:0] upd_pc_hw,
     input         upd_is_rvc,
     input         upd_is_ctrl,
@@ -55,11 +57,11 @@ module exn_bpu #(
 
     wire        btb_hit       = btb_valid[pred_idx] && (btb_tag[pred_idx] == pred_tag);
     wire [1:0]  hit_kind      = btb_kind[pred_idx];
-    wire        ras_has_entry = (ras_cnt != 3'd0) || call_in_ex;
+    wire        ras_has_entry = (ras_cnt != 3'd0) || call_in_ex || call_pending;
     wire [30:0] upd_ret_hw    = upd_pc_hw + (upd_is_rvc ? 31'd1 : 31'd2);
     // Forward a call before its transfer handshake to predict leaf returns.
     // Only an accepted transfer mutates the stack, even during a stall.
-    wire [30:0] ras_top_hw    = call_in_ex ? upd_ret_hw : ras[ras_tos];
+    wire [30:0] ras_top_hw    = call_pending ? pending_link : call_in_ex ? upd_ret_hw : ras[ras_tos];
 
     // Decode direct jumps even on a cold BTB. For conditional misses use
     // backward-taken / forward-not-taken until a target has been learned.
@@ -111,9 +113,8 @@ module exn_bpu #(
             btb_valid <= {ENTRIES{1'b0}};
             ras_tos   <= 2'd0;
             ras_cnt   <= 3'd0;
-            for (i = 0; i < ENTRIES; i = i + 1) begin
-                bht[i] <= 2'b01; // weakly not-taken
-            end
+            // Conditional allocation initializes its counter before use.
+            // Invalid entries always use the static prediction.
             for (i = 0; i < 4; i = i + 1) begin
                 ras[i] <= 31'b0;
             end

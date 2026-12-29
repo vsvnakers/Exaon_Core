@@ -1,7 +1,7 @@
 // Observe only the benchmark window, delimited by the two mcycle CSR reads.
 module ex_profile(
     input logic clk, rst, ex_valid, ex_transfer, ex_mext, ex_ready_value,
-        id_advance, issue2, redirect_any, mem_ready, id_valid, data_stall, if_hold_fetch,
+        id_advance, ex2_transfer, redirect_any, mem_ready, id_valid, data_stall, if_hold_fetch,
         perf_icache_miss, perf_dcache_miss, perf_branch_resolved, perf_branch_mispred,
     input logic [31:0] ex_inst
 );
@@ -16,7 +16,8 @@ module ex_profile(
             imiss <= 0; dmiss <= 0; branches <= 0; mispred <= 0;
         end else begin
             if (active) begin
-                if (issue2) dual <= dual + 1;
+                // A taken slot-1 branch can annul a speculative ALU tail.
+                if (ex2_transfer) dual <= dual + 1;
                 if (id_advance) issued <= issued + 1;
                 else if (redirect_any) redirects <= redirects + 1;
                 else if (!mem_ready) mem_wait <= mem_wait + 1;

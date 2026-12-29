@@ -8,8 +8,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def check(directory, top, source, params, width, depth, tags=None):
-    script = (f'read_verilog -sv "{ROOT}/rtl/cache/exn_sram_bank.v" "{ROOT}/rtl/{source}"; '
+def check(directory, top, source, params, width, depth, tags=None, count=4):
+    script = (f'read_verilog -sv "{ROOT}/rtl/cache/exn_sram_bank.v" "{ROOT}/rtl/cache/exn_data_bank.v" "{ROOT}/rtl/{source}"; '
               f"chparam {params} {top}; hierarchy -check -top {top}; "
               "proc; flatten; opt; memory -nomap; opt; check -assert; write_json banks.json")
     subprocess.run([os.environ.get("YOSYS", "yosys"), "-q", "-p", script],
@@ -28,9 +28,9 @@ def check(directory, top, source, params, width, depth, tags=None):
             (tag_banks if is_tag else banks).append(name)
     if tags and len(tag_banks) != 4:
         raise ValueError(f"Expected four tag banks in {top}, found {tag_banks}")
-    if len(banks) != 4:
-        raise ValueError(f"Expected four banks in {top}, found {banks}")
-    print(f"PASS {top} 4 x {depth} rows x {width} bits, synchronous read and write")
+    if len(banks) != count:
+        raise ValueError(f"Expected {count} banks in {top}, found {banks}")
+    print(f"PASS {top} {count} x {depth} rows x {width} bits, synchronous read and write")
 
 
 if __name__ == "__main__":
@@ -38,6 +38,8 @@ if __name__ == "__main__":
         for bits in (7, 8):
             check(Path(tmp), "exn_icache", "cache/exn_icache.v",
                   f"-set INDEX_BITS {bits} -set BURST_ENABLE 1", 32, 2 << bits)
+            check(Path(tmp), "exn_dcache", "cache/exn_dcache.v",
+                  f"-set SET_BITS {bits}", 32, 4 << bits, count=2)
         check(Path(tmp), "exn_axi_arbiter", "bus/exn_axi_arbiter.v",
               "-set L2_INDEX_BITS 11", 145, 512)
 

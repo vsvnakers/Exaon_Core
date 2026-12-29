@@ -2,7 +2,7 @@
 
 [Optional unified L2 and AXI latency sweep](L2.md)
 
-See [current measurements](RESULTS.md) for the updated front end, radix-4 divider, optional Zba/Zbb and [four additional cores](peers/README.md). The snapshots below cover earlier designs.
+See [eight-stage measurements](EIGHT.md) for current results and [six-stage measurements](RESULTS.md) for the updated front end, radix-4 divider, optional Zba/Zbb and [four additional cores](peers/README.md). The snapshots below cover earlier designs.
 
 Run `make compare` from the repository root. This builds two Verilator simulators, builds each image once and runs all 20 images on both simulators. Set `JOBS=2` to limit the number of concurrent simulations. The normal `make test` flow stays independent.
 
@@ -73,9 +73,13 @@ The Exaon-only columns from issued through id_empty are mutually exclusive and s
 
 The geometric mean speedup across the 19 Embench programs was 1.0554× for multiply scheduling, then 1.0145× for late memory forwarding, or 1.0708× combined. The updated Exaon/CVA6 cycle ratio was 1.14384. The mul_wait bucket now counts dependent consumers waiting for the EX multiply. The original core held EX until the operation completed. Validate timing of the high-product adjustment and WB-to-EX mux before extrapolating equal-clock gains to silicon.
 
+## Eight-stage dual issue
+
+Run `make compare` and `bash flows/compare/width.sh` for the current eight-stage core. See [matched measurements](EIGHT.md) and [raw counters](eight.csv).
+
 ## Six-stage dual issue
 
-Run `make compare`, then `bash flows/compare/width.sh`. The second command adds a six-stage control with DUAL_ISSUE=0 and writes `build/compare/dual_issue.csv`. The [archived five-stage results](single_issue.csv) include the scoreboard and late bypass. The [four-way comparison](dual_issue.csv) requires matching image hashes, retired counts, CRC fields and CVA6 cycles. All 20 programs passed. The scalar column comes from the previous run.
+On the six-stage revision, `bash flows/compare/width.sh` adds a six-stage control with DUAL_ISSUE=0 and writes `build/compare/dual_issue.csv`. The [archived five-stage results](single_issue.csv) include the scoreboard and late bypass. The [four-way comparison](dual_issue.csv) requires matching image hashes, retired counts, CRC fields and CVA6 cycles. All 20 programs passed. The scalar column comes from the previous run.
 
 | Workload | Five stages ×1 | Six stages ×1 | Six stages ×2 | CVA6 ×1 |
 |---|---:|---:|---:|---:|

@@ -1,4 +1,6 @@
-# RV32 dual-issue measurements
+# Historical RV32 dual-issue measurements
+
+See [eight stages versus six](EIGHT.md) for the current results.
 
 [Per-program cycles and hashes](pipeline.csv) · [Area and timing](../openroad/measurements.csv) · [Benchmark controls](README.md) · [Physical flow](../openroad/README.md)
 
@@ -6,7 +8,7 @@
 
 The banked RTL reproduced all 160 rows of the [L2 latency sweep](l2.csv) exactly. For the isolated 4 KiB I-cache with burst fills, Yosys 0.68 and ABC mapped the design to Nangate45 standard cells. Area fell 15.30% from 398,915 to 337,884 µm². This estimate uses flip-flops for storage. See the [bank layout and verification commands](../../docs/architecture.md#banked-sram-organization).
 
-Whole-core timing has not been measured again since banking. The clock estimates below predate both the optional L2 and banking. Only use them with their original RTL snapshots.
+The clock estimates below predate both the optional L2 and banking. Only use them with their original RTL snapshots.
 
 ## Fetch, cache and predictor update
 

@@ -4,7 +4,11 @@ module exn_dcache #(
     input         clk,
     input         rst,
 
-    // CPU LSU interface (1-cycle combinational response on cache hit)
+    // A pipelined LSU hit reserves next cycle's fast_data. PTW and
+    // atomic reads use the ordinary registered response instead.
+    input         fast_load,
+    output        fast_hit,
+    output [31:0] fast_data,
     input         cpu_req_valid,
     output        cpu_req_ready,
     input         cpu_write,
@@ -51,7 +55,6 @@ module exn_dcache #(
     output reg    perf_miss
 );
     localparam SETS     = 1 << SET_BITS;
-    localparam WORDS    = SETS * 4;
     localparam TAG_BITS = 28 - SET_BITS;
 
     localparam [3:0] S_IDLE       = 4'd0,
@@ -66,7 +69,8 @@ module exn_dcache #(
                      S_UC_WR_DAT  = 4'd9,
                      S_UC_WR_RESP = 4'd10,
                      S_RESP       = 4'd11,
-                     S_FLUSH_SCAN = 4'd12;
+                     S_FLUSH_SCAN = 4'd12,
+                     S_READ_HIT   = 4'd13;
 
     reg [3:0] state;
 
@@ -75,8 +79,7 @@ module exn_dcache #(
     reg [SETS-1:0]     lru;
     reg [TAG_BITS-1:0] tag0  [0:SETS-1];
     reg [TAG_BITS-1:0] tag1  [0:SETS-1];
-    reg [31:0]         data0 [0:WORDS-1];
-    reg [31:0]         data1 [0:WORDS-1];
+    reg                read_way;
 
     // Pending transaction context
     reg [31:0]         p_addr;
@@ -132,18 +135,37 @@ module exn_dcache #(
     wire hit1 = req_cacheable && valid1[req_set] && (tag1[req_set] == req_tag);
     wire hit  = hit0 || hit1;
 
-    wire [31:0] hit_rdata = hit0 ? data0[req_widx] : data1[req_widx];
     wire        victim_way = !valid0[req_set] ? 1'b0 :
                              (!valid1[req_set] ? 1'b1 : lru[req_set]);
     wire        victim_dirty = victim_way ? (valid1[req_set] && dirty1[req_set]) :
                                             (valid0[req_set] && dirty0[req_set]);
 
-    wire [SET_BITS+1:0] wb_widx     = {p_set, beat};
-    wire [31:0]         wb_word     = p_way ? data1[wb_widx] : data0[wb_widx];
-    wire [SET_BITS+1:0] fill_widx   = {p_set, beat};
     wire [31:0]         refill_word = (p_write && (beat == p_word)) ?
                                       merge_word(mem_rd_rdata, p_wdata, p_wstrb) :
                                       mem_rd_rdata;
+
+    // Prime beat zero with AW. Only advance the bank on an accepted W,
+    // keeping its output stable across any downstream stalls.
+    wire access = cpu_req_valid && cpu_req_ready && hit;
+    wire filling = state == S_REFILL_DAT && mem_rd_resp_valid;
+    wire prime = state == S_WB_REQ && mem_wr_req_ready;
+    wire advance = state == S_WB_DATA && mem_wr_wready && beat != 3;
+    wire [SET_BITS+1:0] index = prime ? {p_set,2'd0} :
+                                advance ? {p_set,beat + 2'd1} :
+                                filling ? {p_set,beat} : req_widx;
+    wire [31:0] bank_data [0:1];
+    genvar way;
+    generate for (way=0;way<2;way=way+1) begin : ways
+        wire select_way = access && (way == 0 ? hit0 : hit1);
+        wire select_saved = (filling || prime || advance) && p_way == way;
+        exn_data_bank #(.ADDR_BITS(SET_BITS+2)) bank(
+            .clk(clk), .en(select_way || select_saved), .addr(index),
+            .we(filling ? 4'hf : select_way && cpu_write ? cpu_wstrb : 4'h0),
+            .wdata(filling ? refill_word : cpu_wdata), .rdata(bank_data[way]));
+    end endgenerate
+    wire [31:0] wb_word = bank_data[p_way];
+    assign fast_hit = access && !cpu_write && fast_load;
+    assign fast_data = bank_data[read_way];
 
     wire                flush_way   = flush_ptr[SET_BITS];
     wire [SET_BITS-1:0] flush_set   = flush_ptr[SET_BITS-1:0];
@@ -160,10 +182,10 @@ module exn_dcache #(
 
     // CPU handshake
     assign cpu_req_ready  = (state == S_IDLE) && !flush_req;
-    assign cpu_resp_valid = ((state == S_IDLE) && !flush_req && cpu_req_valid && hit) ||
+    assign cpu_resp_valid = (access && cpu_write) || (state == S_READ_HIT) ||
                             (state == S_RESP) || refill_done;
     assign cpu_rdata      = refill_done ? refill_result :
-                            (state == S_RESP) ? miss_rdata : hit_rdata;
+                            (state == S_RESP) ? miss_rdata : fast_data;
     assign cpu_resp       = refill_done ? refill_status :
                             (state == S_RESP) ? miss_resp : 2'b00;
 
@@ -224,13 +246,11 @@ module exn_dcache #(
                             perf_hit     <= 1'b1;
                             lru[req_set] <= hit0 ? 1'b1 : 1'b0;
                             if (cpu_write) begin
-                                if (hit0) begin
-                                    data0[req_widx] <= merge_word(data0[req_widx], cpu_wdata, cpu_wstrb);
-                                    dirty0[req_set] <= 1'b1;
-                                end else begin
-                                    data1[req_widx] <= merge_word(data1[req_widx], cpu_wdata, cpu_wstrb);
-                                    dirty1[req_set] <= 1'b1;
-                                end
+                                if (hit0) dirty0[req_set] <= 1'b1;
+                                else dirty1[req_set] <= 1'b1;
+                            end else begin
+                                read_way <= hit1;
+                                if (!fast_load) state <= S_READ_HIT;
                             end
                         end else begin
                             p_addr  <= cpu_addr;
@@ -316,11 +336,6 @@ module exn_dcache #(
                         if (beat == p_word)
                             miss_rdata <= mem_rd_rdata;
 
-                        if (p_way)
-                            data1[fill_widx] <= refill_word;
-                        else
-                            data0[fill_widx] <= refill_word;
-
                         if (mem_rd_resp_last) begin
                             if ((miss_resp == 2'b00) && (mem_rd_resp == 2'b00)) begin
                                 lru[p_set] <= ~p_way;
@@ -375,7 +390,7 @@ module exn_dcache #(
                     end
                 end
 
-                S_RESP: begin
+                S_READ_HIT, S_RESP: begin
                     state <= S_IDLE;
                 end
 

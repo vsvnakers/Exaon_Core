@@ -123,8 +123,11 @@ pairing: compare-programs
 test-cache:
 	@mkdir -p "$(BUILD_DIR)"
 	iverilog -g2012 -s exn_cache_tb -o "$(BUILD_DIR)/cache_tb" \
-		rtl/cache/exn_sram_bank.v rtl/cache/exn_icache.v rtl/cache/exn_dcache.v tb/exn_cache_tb.sv
+		rtl/cache/exn_sram_bank.v rtl/cache/exn_icache.v rtl/cache/exn_data_bank.v rtl/cache/exn_dcache.v tb/exn_cache_tb.sv
 	vvp "$(BUILD_DIR)/cache_tb"
+	iverilog -g2012 -s exn_data_bank_tb -o "$(BUILD_DIR)/data_bank_tb" \
+		flows/openroad/dcache_bank.v tb/exn_data_bank_tb.sv
+	vvp "$(BUILD_DIR)/data_bank_tb"
 
 .PHONY: test-l2
 test-l2:

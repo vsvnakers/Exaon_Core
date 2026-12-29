@@ -18,6 +18,7 @@ if {[file exists ic-sram]} {
     set f [open ic-sram r]
     set banks [expr {1 << ([gets $f]-5)}]
     close $f
+    if {[file exists dc-sram]} {set banks [expr {2*$banks}]}
     read_liberty $p/lib/fakeram45_256x32.lib
 }
 if {$video} {read_liberty $p/lib/fakeram45_1024x32.lib}
@@ -41,10 +42,14 @@ if {$::env(STAGE) eq "floorplan"} {
         set i 0
         foreach inst [[ord::get_db_block] getInsts] {
             if {![[$inst getMaster] isBlock]} {continue}
-            place_macro -macro_name [$inst getName] -location [list [expr {16+106*$i}] 20]
+            set xy [list [expr {16+106*$i}] 20]
+            if {[file exists dc-sram]} {
+                set xy [list [expr {16+130*($i%4)}] [expr {20+120*($i/4)}]]
+            }
+            place_macro -macro_name [$inst getName] -location $xy
             incr i
         }
-        if {$i != $banks} {error "Expected $banks instruction SRAMs"}
+        if {$i != $banks} {error "Expected $banks L1 SRAMs"}
     }
     if {$video} {
         set i 0
