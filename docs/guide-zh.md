@@ -1,10 +1,16 @@
 # Exaon Core 上手与性能分析
 
+开发主线是 RV64，采用八级顺序双发射、Sv39 和 64 位 AXI。先执行 `make` 验证整数、特权和缓存路径。配置可选浮点单元和 LP64D Linux 请看 [RV64 开发与验证](../flows/rv64/README.md)。[性能报告](../flows/rv64/perf/README.md)包含 P2、P4、CVA6 和 RV32 的对照数据。
+
+## RV32 兼容维护
+
+下面的命令、硬件参数和图形示例适用于 RV32。
+
 [共享 L2 容量与延迟实验](../flows/compare/L2.md) · [160 组实测数据](../flows/compare/l2.csv)
 
 先用 `make doctor` 检查工具链，再跑 `make test`。如果只想看性能结论，可以直接读[同频跑分与时序报告](../flows/compare/RESULTS.md)。所有命令都从仓库根目录执行。
 
-## 新 SoC 和 Linux 图形演示
+## RV32 SoC 和 Linux 图形演示
 
 - `make test-vector bench-vector TOOLCHAIN=llvm` 验证[可选整数向量单元](vector.md)，包括跨页恢复及标量和向量乘加对比。
 - `make test-soc` 验证四主设备、双目标交叉互连和 DMA。运行 `make bench-soc` 获取[并发与缓存对照](../flows/soc/README.md)。

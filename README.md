@@ -2,15 +2,27 @@
 
 [![CI](https://github.com/vsvnakers/Exaon_Core/actions/workflows/ci.yml/badge.svg)](https://github.com/vsvnakers/Exaon_Core/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
-[![ISA](https://img.shields.io/badge/ISA-RV32IMAC%20%2B%20Sv32-0ea5e9.svg)](docs/architecture.md)
-[![RTL](https://img.shields.io/badge/RTL-Verilog--2005-10b981.svg)](rtl/filelist.f)
+[![ISA](https://img.shields.io/badge/ISA-RV64IMACB%20%2B%20Sv39-0ea5e9.svg)](docs/architecture.md)
+[![RTL](https://img.shields.io/badge/RTL-Verilog%20%2B%20SystemVerilog-10b981.svg)](rtl/rv64/filelist.f)
 [![FuseSoC](https://img.shields.io/badge/FuseSoC-CAPI%3D2-8b5cf6.svg)](exaon_core.core)
 
-Exaon Core is a synthesizable **RV32IMAC + Zicsr + Zifencei** asymmetric dual-issue processor core and minimal Linux-capable SoC with an AXI4 master interface, written in pure Verilog-2001/2005 (`exn_*`). It supports **M/S/U privilege modes**, an **Sv32 MMU** with hardware page-table walking, **CLINT**, **SiFive PLIC**, and **NS16550A UART**, and serves as the scalar compute and control core for an extensible heterogeneous SoC platform.
+**RV64 is the primary development target on `dev`.** Exaon Core is an eight-stage, in-order dual-issue processor. Its [RV64 system](flows/rv64/README.md) runs OpenSBI and Linux 6.6 with Sv39, M/S/U modes, 16 PMP entries, two 16 KiB L1 caches and a 64-bit AXI4 master. The second slot executes independent integer operations and conditional branches.
 
-The separate [RV64IMAC and Sv39 system](flows/rv64/README.md) boots OpenSBI and Linux 6.6 into a static LP64 program on Verilated RTL. Its dual-issue pipeline uses retirement-trained branch prediction and separate two-way 8 KiB instruction and data caches. External RAM must support four-beat AXI4 WRAP reads. Run `make docker-rv64` for the fast tests or `make compare-rv64` for the [LP64 benchmarks](flows/rv64/perf/README.md). For the Linux boot, run `make linux64-image` followed by `make docker-test-linux64`. The default FPGA, vector and graphics builds continue to use RV32.
+The [Verilog core](rtl/rv64/filelist.f) supports RV64IMAC, Zicsr, Zifencei and optional Zba/Zbb/Zbs. The [SystemVerilog floating-point configuration](rtl/rv64/fd.f) adds F/D and Zcd for LP64D. The optional [cache hierarchy](rtl/rv64/exn_cluster64.sv) adds a private 256 KiB L2, a shared 2 MiB L3 and a read-only device port. See [RV64 performance and physical measurements](flows/rv64/perf/README.md) for the exact configurations.
+
+```sh
+make docker-rv64                     # integer, privilege and cache tests
+make compare-deps                    # pinned dependencies including CVFPU
+make docker-rv64-gc                  # hard-float calling convention
+make linux64-image RV64_GC=1
+make docker-test-linux64 RV64_GC=1
+```
 
 [Core snapshots and dev workflow](docs/versions.md) · [中文上手与优化指南](docs/guide-zh.md) · [Pipeline and hazards](docs/architecture.md) · [Front end vs P1](flows/compare/HYBRID.md) · [P1 measurements](flows/compare/EIGHT.md) · [Earlier results](flows/compare/RESULTS.md) · [Compiler setup](flows/verilator/README.md)
+
+## RV32 compatibility
+
+RV32 is maintained for existing integrations. Its [frozen release](docs/versions.md), FPGA wrapper, graphics and experimental vector unit remain available. The following hardware diagrams and integration examples describe RV32. The RV64 build commands and bus requirements are in the [RV64 guide](flows/rv64/README.md).
 
 The eight-stage core can retire two instructions in order. The older slot handles any supported instruction. The younger slot accepts independent integer operations or a conditional branch. Software uses the standard RV32 ILP32 ABI. Zba/Zbb is an optional build configuration.
 
@@ -147,7 +159,12 @@ Exaon Core ships a `CAPI=2` FuseSoC manifest ([exaon_core.core](exaon_core.core)
 # Inspect core metadata and parameters
 fusesoc --cores-root . core show exaon:core:exaon_core
 
-# Run Verilator -Wall lint via FuseSoC
+# Lint the RV64 CPU, SoC and cache hierarchy
+fusesoc --cores-root . run --target=lint_rv64 exaon:core:exaon_core
+fusesoc --cores-root . run --target=lint_soc64 exaon:core:exaon_core
+fusesoc --cores-root . run --target=lint_cluster64 exaon:core:exaon_core
+
+# Keep default, lint, sim_linux and synth for RV32 compatibility
 fusesoc --cores-root . run --target=lint exaon:core:exaon_core
 
 # Build the 64MB SoC simulator (4KB L1I/L1D, CLINT, PLIC, NS16550A)

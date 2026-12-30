@@ -2,7 +2,21 @@
 
 ## 1. System & Microarchitecture Overview
 
-The [RV64 path](../flows/rv64/README.md) shares XLEN-aware execution units with RV32. The eight-stage `exn_pipe64` retires up to two instructions in order. The stand-alone `exn_core64` retains its sliding 64-bit fetch window. The eight-entry fetch target queue tracks each group until retirement for a 128-entry BTB, two tagged history tables and an eight-entry return stack. A separate three-beat queue holds instruction data. `exn_axi64` adds Sv39, single-hart W/D atomics and two-way 8 KiB I/D caches. The 64-bit AXI4 master starts each 32-byte RAM refill at the requested beat (WRAP, ARLEN 3). MMIO, atomics, page walks, ROM and writes remain single-beat. One buffered RAM write can overlap younger execution but cannot retire until a successful B response. See the [LP64 comparison](../flows/rv64/perf/README.md). `exn_soc64` connects a 64-bit CLINT, a one-source PLIC and a 16550-compatible console. The Linux test supplies external ROM and RAM and checks U-mode retirement. The rest of this document describes the default RV32 pipeline and SoC.
+The [RV64 core](../flows/rv64/README.md) is the active design. Its IF, PD, ID, EX, MEM, MR, WB and COMMIT stages retire up to two instructions per cycle in order. The first slot handles memory, multiply/divide and system operations. Both slots support integer ALU operations, including optional Zba/Zbb/Zbs. The second slot can resolve a conditional branch. A 16-entry fetch target queue tracks predictions until retirement. The predictor has a 128-entry BTB, two tagged history tables and an eight-entry return stack.
+
+| Configuration | Integration contract |
+|---|---|
+| `exn_core64` | A sliding 64-bit fetch window for integer differential testing |
+| `exn_axi64` | Sv39, 16 PMP regions, single-hart atomics, two-way 16 KiB I/D caches, four buffered stores, 64-bit AXI4 with eight-beat WRAP refills |
+| `exn_soc64` | Adds CLINT, PLIC and 16550 UART. External ROM and RAM supply the Linux image. |
+| `EXN_RV64_FD` | CVFPU, 32 floating-point registers and F/D including compressed double loads and stores |
+| `exn_cluster64` | Wraps the AXI core with L2 and L3, four miss records and a shared read-only line port. External line reads use eight-beat INCR. |
+
+The [performance report](../flows/rv64/perf/README.md) separates same-clock IPC from physical timing. The [integration guide](../flows/rv64/README.md) covers reset, protection, bus errors and LP64D boot.
+
+### RV32 compatibility
+
+The remaining pipeline and SoC diagrams describe the maintained RV32 implementation.
 
 Exaon Core (`exn_axi4_top`) integrates an 8-stage in-order **RV32IMAC + Zicsr + Zifencei** processor (`exn_core`), a 2-level **Sv32 MMU** (`exn_mmu`), 2-way set-associative **L1 I/D caches**, a concurrent read/write **AXI4 master interface**, and optional internal Linux-capable SoC peripherals (**CLINT**, **SiFive PLIC**, **NS16550A UART**).
 
