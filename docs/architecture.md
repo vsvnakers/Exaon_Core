@@ -2,7 +2,7 @@
 
 ## 1. System & Microarchitecture Overview
 
-The [RV64 core](../flows/rv64/README.md) is the active design. Its IF, PD, ID, EX, MEM, MR, WB and COMMIT stages retire up to two instructions per cycle in order. The first slot handles memory, multiply/divide and system operations. Both slots support integer ALU operations, including optional Zba/Zbb/Zbs. The second slot can resolve a conditional branch. A 16-entry fetch target queue tracks predictions until retirement. The predictor has a 128-entry BTB, two tagged history tables and an eight-entry return stack.
+The [P4 RV64 core](../flows/rv64/README.md) remains the default system design. Its IF, PD, ID, EX, MEM, MR, WB and COMMIT stages retire up to two instructions per cycle in order. The first slot handles memory, multiply/divide and system operations. Both slots support integer ALU operations, including optional Zba/Zbb/Zbs. The second slot can resolve a conditional branch. A 16-entry fetch target queue tracks predictions until retirement. The predictor has a 128-entry BTB, two tagged history tables and an eight-entry return stack.
 
 | Configuration | Integration contract |
 |---|---|
@@ -13,6 +13,31 @@ The [RV64 core](../flows/rv64/README.md) is the active design. Its IF, PD, ID, E
 | `exn_cluster64` | Wraps the AXI core with L2 and L3, four miss records and a shared read-only line port. External line reads use eight-beat INCR. |
 
 The [performance report](../flows/rv64/perf/README.md) separates same-clock IPC from physical timing. The [integration guide](../flows/rv64/README.md) covers reset, protection, bus errors and LP64D boot.
+
+### Experimental RV64 out-of-order core
+
+[X1](../flows/x1/README.md) runs bare-metal integer programs. Its separate file list reuses the existing RV64 integer lane, compressed decoder and divider. The four-wide configuration uses a 64-entry ROB. The six- and eight-wide configurations use a 256-entry ROB and a 256-entry physical register file.
+
+```mermaid
+flowchart LR
+  I[64 KiB I-cache] --> F[Fetch and expand RVC]
+  F --> Q[64 fetch groups]
+  Q --> R[Rename and checkpoint]
+  R --> W[Age-ordered issue window]
+  W --> E[Integer lanes and mul/div]
+  W --> L[Load and store address generation]
+  L --> D[64 KiB D-cache]
+  D --> M[16 shared miss records]
+  I --> M
+  M --> A[AXI RAM or L2 and shared L3]
+  E --> C[In-order ROB commit]
+  L --> C
+  C -->|Store at head| A
+  C -->|Trap or load replay| R
+  E -->|Branch recovery| F
+```
+
+The speculative map can be restored at branch resolution. A fault or an ordering violation at the ROB head restores the committed map. A write reaches the bus only from the head, with separate AW and W handshakes and retirement after a successful B response. The machine-mode profile has no address translation or device coherence. Physical SRAM and timing results for P4 apply only to P4.
 
 ### RV32 compatibility
 

@@ -6,7 +6,9 @@
 [![RTL](https://img.shields.io/badge/RTL-Verilog%20%2B%20SystemVerilog-10b981.svg)](rtl/rv64/filelist.f)
 [![FuseSoC](https://img.shields.io/badge/FuseSoC-CAPI%3D2-8b5cf6.svg)](exaon_core.core)
 
-**RV64 is the primary development target on `dev`.** Exaon Core is an eight-stage, in-order dual-issue processor. Its [RV64 system](flows/rv64/README.md) runs OpenSBI and Linux 6.6 with Sv39, M/S/U modes, 16 PMP entries, two 16 KiB L1 caches and a 64-bit AXI4 master. The second slot executes independent integer operations and conditional branches.
+**RV64 is the primary development target on `dev`.** The default P4 core is an eight-stage, in-order dual-issue processor. Its [RV64 system](flows/rv64/README.md) runs OpenSBI and Linux 6.6 with Sv39, M/S/U modes, 16 PMP entries, two 16 KiB L1 caches and a 64-bit AXI4 master. The second slot executes independent integer operations and conditional branches.
+
+[X1](flows/x1/README.md) is the experimental RV64 integer out-of-order core. It supports four, six or eight issue lanes, physical register renaming, precise retirement, speculative loads and a shared cache option. Use `make test-x1` for recovery tests and `make bench-x1` for the same-image comparison with P4. Linux and FPGA integration still use the existing system cores.
 
 The [Verilog core](rtl/rv64/filelist.f) supports RV64IMAC, Zicsr, Zifencei and optional Zba/Zbb/Zbs. The [SystemVerilog floating-point configuration](rtl/rv64/fd.f) adds F/D and Zcd for LP64D. The optional [cache hierarchy](rtl/rv64/exn_cluster64.sv) adds a private 256 KiB L2, a shared 2 MiB L3 and a read-only device port. See [RV64 performance and physical measurements](flows/rv64/perf/README.md) for the exact configurations.
 

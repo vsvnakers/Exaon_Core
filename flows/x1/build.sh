@@ -6,8 +6,9 @@ mkdir -p "$out"
 config=()
 case "${1:-four}" in
   four) config=(-GW=4);;
-  wide|six|unified|safe|outer|coarse) config=(-GW=8 -GR=256 -GP=256 -GIQ=48 -GLD=3 -GST=2 -GMUL=2 -GLQ=96 -GSQ=64)
+  wide|six|unified|safe|outer|coarse|l1small) config=(-GW=8 -GR=256 -GP=256 -GIQ=48 -GLD=3 -GST=2 -GMUL=2 -GLQ=96 -GSQ=64)
       if [[ $1 != unified ]]; then config+=(-GCLUSTER=1\'b1); fi
+      if [[ $1 == l1small ]]; then config+=(-GINDEX=6); fi
       if [[ $1 == coarse ]]; then config+=(-GPAIR_DEP=0); fi
       if [[ $1 == safe ]]; then config+=(-GSPECULATE=0); fi
       if [[ $1 == six ]]; then config[0]=-GW=6; fi;;

@@ -387,3 +387,50 @@ docker-rv64-gc: rv64-sim-image
 bench-rv64-cache:
 	for variant in new nostream cluster; do bash flows/rv64/perf/build.sh $$variant || exit 1; done
 	RV_PREFIX="$(RV_PREFIX)" python3 flows/rv64/perf/working_set.py
+
+# Experimental bare-machine OoO integer core. The system target stays on P4.
+.PHONY: x1-ref test-x1 test-x1-act bench-x1 model-x1 check-x1 bench-x1-cache bench-x1-uart
+x1-ref: compare-setup
+	bash flows/compare/programs.sh rv64
+	bash flows/x1/reference.sh
+	python3 flows/x1/run.py ref
+
+test-x1: compare-setup
+	bash flows/x1/stress.sh four six safe wide outer
+
+test-x1-act: compare-setup
+	ACT=1 bash flows/x1/build.sh wide
+	PATH="$(CURDIR)/build/compare/xpack-riscv-none-elf-gcc-15.2.0-1/bin:$$PATH" python3 flows/x1/act.py $(ACT_ARGS)
+	for v in four six; do ACT=1 bash flows/x1/build.sh $$v && \
+	  PATH="$(CURDIR)/build/compare/xpack-riscv-none-elf-gcc-15.2.0-1/bin:$$PATH" python3 flows/x1/act.py --replay --variant $$v || exit 1; done
+
+bench-x1: x1-ref
+	for v in base four six safe coarse unified wide l1small outer; do \
+	  bash flows/x1/build.sh $$v && python3 flows/x1/run.py $$v || exit 1; done
+	python3 flows/x1/run.py wide --latency 12
+	python3 flows/x1/report.py
+	cmp build/x1/results.csv flows/x1/results.csv
+
+model-x1: x1-ref
+	$(CXX) -std=c++17 -O3 -Wall -Wextra -Werror flows/x1/model.cpp -o build/x1/model
+	python3 flows/x1/model.py
+
+check-x1:
+	bash flows/x1/check.sh
+
+bench-x1-cache: compare-setup bench-rv64-cache
+	bash flows/x1/reference.sh
+	bash flows/x1/build.sh wide
+	bash flows/x1/build.sh outer
+	python3 flows/x1/cache.py
+	cmp build/x1/scans.csv flows/x1/scans.csv
+
+bench-x1-uart: compare-setup
+	bash flows/compare/programs.sh rv64-xs
+	python3 flows/x1/xiangshan.py verify
+	bash flows/x1/reference.sh
+	python3 flows/x1/run.py ref --uart
+	bash flows/x1/build.sh wide
+	python3 flows/x1/run.py wide --uart
+	python3 flows/x1/report.py --uart
+	cmp build/x1/uart.csv flows/x1/uart.csv

@@ -1,6 +1,6 @@
 // Match the shared LP64 harness. Instrumentation is outside the DUT.
 module cv import x1_pkg::*; #(
-    parameter int W=4, R=64, P=128, IQ=32, LD=2, ST=1, MUL=1, LQ=24, SQ=16,
+    parameter int W=4, R=64, P=128, IQ=32, LD=2, ST=1, MUL=1, LQ=24, SQ=16, INDEX=8,
     parameter bit CLUSTER=0, SPECULATE=1, PAIR_DEP=1,
     parameter bit ADVANCED=1, PREDICT=1, FOLD=1, PREFETCH=1
 )(
@@ -78,7 +78,7 @@ module cv import x1_pkg::*; #(
     assign m_axi_awvalid=awvalid; assign awready=m_axi_awready;
     assign m_axi_wvalid=wvalid; assign wready=m_axi_wready;
 `endif
-    x1_core #(.W(W),.R(R),.P(P),.IQ(IQ),.LD(LD),.ST(ST),.MUL(MUL),.LQ(LQ),.SQ(SQ),
+    x1_core #(.INDEX(INDEX),.W(W),.R(R),.P(P),.IQ(IQ),.LD(LD),.ST(ST),.MUL(MUL),.LQ(LQ),.SQ(SQ),
         .CLUSTER(CLUSTER),.PAIR_DEP(PAIR_DEP),.SPECULATE(SPECULATE),.ADVANCED(ADVANCED),.PREDICT(PREDICT),.FOLD(FOLD),.PREFETCH(PREFETCH)) dut(
         .rst(!rst_n),.awaddr(m_axi_awaddr),.awsize(m_axi_awsize),
         .wdata(m_axi_wdata),.wstrb(m_axi_wstrb),.bvalid(m_axi_bvalid),.bready(m_axi_bready),
