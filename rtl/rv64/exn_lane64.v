@@ -1,5 +1,5 @@
 // Integer lane shared by both slots. Only slot zero enables M.
-module exn_lane64 #(parameter WITH_M=1)(
+module exn_lane64(
     input [31:0] insn,
     input [63:0] pc,a,b,
     output reg legal,
@@ -52,7 +52,7 @@ module exn_lane64 #(parameter WITH_M=1)(
     wire [63:0] rhs_word = (ctrl == 2 || ctrl == 6 || ctrl == 7) ?
                            {59'b0,rhs[4:0]} : rhs;
     wire [63:0] raw;
-    exn_alu #(.XLEN(64),.COMBINATIONAL_MUL(WITH_M)) execute(
+    exn_alu #(.XLEN(64),.COMBINATIONAL_MUL(0)) execute(
         .src_a(word_op ? lhs_word : use_rs1 ? a : pc),
         .src_b(word_op ? rhs_word : rhs), .alu_ctrl(ctrl), .funct3(f),
         .is_m_ext(m_ext), .alu_out(raw)

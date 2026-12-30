@@ -144,6 +144,31 @@ branch_target:
     sd t1,0(s0)
     sc.d t2,zero,(s0)
     beqz t2,fail
+    # A hot D-cache line and a stale I-cache copy must agree after FENCE.I.
+    addi s1,s0,64
+    li t0,0x0000806700100513  # addi a0,zero,1 / ret
+    sd t0,0(s1)
+    ld t1,0(s1)
+    bne t1,t0,fail
+    fence.i
+    jalr ra,s1,0
+    li t0,1
+    bne a0,t0,fail
+    li t0,0x00200513
+    sw t0,0(s1)
+    lwu t1,0(s1)
+    bne t1,t0,fail
+    fence.i
+    jalr ra,s1,0
+    li t0,2
+    bne a0,t0,fail
+    # A load dependent on a forwarded base must reject a stale SRAM guess.
+    mv t2,s0
+    ld t3,0(t2)
+    addi t2,t2,64
+    lwu t1,0(t2)
+    li t0,0x00200513
+    bne t1,t0,fail
     # Map 0x80000000 as a supervisor 1 GiB leaf. Map VA zero to
     # the same cell through two non-leaves and a read-only 4 KiB leaf.
     la t0,root

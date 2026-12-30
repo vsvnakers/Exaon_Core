@@ -1,6 +1,6 @@
 // Single-hart RV64 top. AXI4 single-beat master, 64-bit little-endian beats.
 // The fabric must serialize external writers against atomic sequences.
-module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000)(
+module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREFETCH=1, L1_BITS=10)(
     input clk,rst,
     output [63:0] araddr,awaddr,wdata,
     output [7:0] wstrb,
@@ -19,32 +19,45 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000)(
     output retire,dual,user_retire,
     output [1:0] priv
 );
-    wire fetch,dr,flush,shoot,invalidate;
+    wire fetch,dr,redirect,shoot,invalidate,hint;
+    wire [20:3] predicted;
     /* verilator lint_off UNUSEDSIGNAL */
-    wire [63:0] da,dw,status,satp;
+    wire [63:0] da,dw,status,satp,guess;
     /* verilator lint_on UNUSEDSIGNAL */
+    wire load_hint;
     wire [7:0] ds;
     wire [1:0] size;
     wire [5:0] atom;
     localparam IDLE=0, XLATE=1, WALK=2, PTE=3, LOOKUP=4, READ=5,
                RESP=6, EXEC=7, WRITE=8, ACK=9, DONE=10;
     reg [3:0] state;
-    reg privileged,is_data,write_req,failed,killed,split,access_error;
+    reg privileged,is_data,write_req,failed,killed,access_error;
     reg [63:0] va,pa,beat,answer,store_data;
     reg [7:0] strobes;
-    reg [15:0] low;
     reg [1:0] level;
     wire done=state==DONE;
     wire [1:0] mode=is_data && priv==3 && status[17] ? status[12:11] : priv;
     wire translate=mode!=3 && satp[63:60]==8;
-    wire [63:0] window=beat >> {va[2:0],3'b0};
+    wire [63:0] window,if_addr;
+    wire [3:0] step;
+    wire request,if_ready,if_fault,if_access,split,pair_ok;
+    exn_fetch64 #(.PREFETCH(PREFETCH),.L1_BITS(L1_BITS)) front(
+        .clk(clk),.rst(rst),.redirect(redirect),.invalidate(invalidate),.shoot(shoot),
+        .hint(hint),.predicted(predicted),
+        .priv(priv),.pc(pc),.consume(fetch && if_ready),.step(step),
+        .ready(if_ready),.fault(if_fault),.access(if_access),.split(split),.pair_ok(pair_ok),
+        .window(window),.request(request),.address(if_addr),
+        .complete(done && !is_data && !killed),.failed(failed),.bus_error(access_error),
+        .physical(pa[63:3]),.refill(answer));
     /* verilator lint_off PINCONNECTEMPTY */
-    exn_core64 #(.RESET_PC(RESET_PC),.PRIV(1)) cpu(
-        .clk(clk),.rst(rst),.pc(pc),.fetch_valid(fetch),.fetch_ready(done && !is_data && !killed),
-        .fetch_fault(failed),.fetch_access(access_error),.fetch_split(split),.fetch_data(answer),.pair_ok(!split && pc[2:0]==0),
+    exn_pipe64 #(.RESET_PC(RESET_PC),.PRIV(1),.PREDICT(PREDICT)) cpu(
+        .clk(clk),.rst(rst),.pc(pc),.fetch_valid(fetch),.fetch_ready(if_ready),
+        .fetch_redirect(redirect),.fetch_hint(hint),.fetch_target(predicted),.fetch_step(step),
+        .fetch_fault(if_fault),.fetch_access(if_access),.fetch_split(split),.fetch_data(window),.pair_ok(pair_ok),
+        .load_hint(load_hint),.load_guess(guess),
         .data_valid(dr),.data_addr(da),.data_wdata(dw),.data_wstrb(ds),.data_size(size),
         .data_ready(done && is_data),.data_fault(failed),.data_access(access_error),.data_rdata(answer),.atomic_op(atom),
-        .satp(satp),.status(status),.priv(priv),.flush(flush),.translation_flush(shoot),.invalidate(invalidate),
+        .satp(satp),.status(status),.priv(priv),.flush(),.translation_flush(shoot),.invalidate(invalidate),
         .retire(retire),.dual(dual),.user_retire(user_retire),.halted(),.cause(),.debug_a0(),
         .timer(timer),.mtip(mtip),.msip(msip),.meip(meip),.seip(seip));
     /* verilator lint_on PINCONNECTEMPTY */
@@ -67,25 +80,40 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000)(
                     level==1 ? {rdata[53:19],va[20:12]} : rdata[53:10];
     wire bad_leaf=(level==2 && |rdata[27:10]) || (level==1 && |rdata[18:10]);
 
-    // Unified 4 KiB direct-mapped, write-through cache. Bypass MMIO.
-    reg [511:0] present;
-    // Page offset is invariant under translation. Read all banks in
-    // XLATE so the physical tag and the data are available in LOOKUP.
-    wire [63:0] words;
-    wire [51:0] tag;
-    /* verilator lint_off UNUSEDSIGNAL */
-    wire [11:0] pad;
-    /* verilator lint_on UNUSEDSIGNAL */
+    // A bare data request can read its SRAM in IDLE. Translated loads
+    // select the physical index after the walker or TLB resolves bit 12.
     wire ram=pa>=64'h80000000;
-    wire fill=state==RESP && rvalid && !(|rresp) && rlast && !rid && ram;
-    wire bank_en=state==XLATE || fill;
-    exn_sram_bank #(9,32) data_lo(clk,bank_en,fill,va[11:3],rdata[31:0],words[31:0]);
-    exn_sram_bank #(9,32) data_hi(clk,bank_en,fill,va[11:3],rdata[63:32],words[63:32]);
-    exn_sram_bank #(9,32) tag_lo(clk,bank_en,fill,va[11:3],pa[43:12],tag[31:0]);
-    exn_sram_bank #(9,32) tag_hi(clk,bank_en,fill,va[11:3],{12'b0,pa[63:44]},{pad,tag[51:32]});
-    wire [8:0] ci=pa[11:3];
-
-    wire cached=ram && present[ci] && tag==pa[63:12];
+    wire bare_data=(priv==3 && (!status[17] || status[12:11]==3)) || satp[63:60]!=8;
+    wire direct=state==IDLE && dr && bare_data;
+    wire probe=state==XLATE && is_data && hit && access_ok;
+    wire [63:0] words;
+    wire d_hit;
+    wire cached=ram && d_hit;
+    // A speculative SRAM read has no external side effects. Only a matching
+    // bare RAM load may bypass LOOKUP. Misses use the normal physical probe.
+    wire preview=load_hint && ((state==IDLE && !dr) || done);
+    reg preview_valid;
+    reg [63:3] preview_addr;
+    always @(posedge clk) begin
+        preview_valid<=preview && !rst;
+        preview_addr<=guess[63:3];
+    end
+    wire early_hit=preview_valid && preview_addr==da[63:3] &&
+                   da>=64'h80000000 && d_hit;
+    wire read_fill=state==RESP && is_data && rvalid && !(|rresp) && rlast && !rid && ram;
+    wire ack=state==ACK && bvalid;
+    wire write_ok=ack && !(|bresp) && !bid;
+    reg update_line,store_probe;
+    wire [63:0] merged;
+    genvar k;
+    generate for(k=0;k<8;k=k+1) begin : merge_bytes
+        assign merged[8*k+:8]=strobes[k] ? store_data[8*k+:8] : beat[8*k+:8];
+    end endgenerate
+    exn_l1_64 #(.INDEX_BITS(L1_BITS)) dcache(
+        .clk(clk),.clear(rst || (ack && !write_ok)),.lookup(direct || probe || preview),
+        .fill(read_fill || (write_ok && update_line)),
+        .addr(preview ? guess[63:3] : direct ? da[63:3] : probe ? {8'b0,ppn[ti],va[11:3]} : pa[63:3]),
+        .data(read_fill ? rdata : merged),.word(words),.hit(d_hit));
     reg reserved,reserved_word;
     reg [63:0] reservation;
     reg sent_aw,sent_w;
@@ -140,17 +168,29 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000)(
     endtask
     always @(posedge clk) begin
         if(rst) begin
-            state<=IDLE; present<=0; tv<=0; reserved<=0; killed<=0;
-            failed<=0; is_data<=0; split<=0;
+            state<=IDLE; tv<=0; reserved<=0; killed<=0;
+            failed<=0; is_data<=0; store_probe<=0;
         end else begin
             case(state)
-                IDLE: if(dr || fetch) begin
-                    va<=dr ? da : pc;
+                IDLE: if(dr || (request && !redirect)) begin
+                    va<=dr ? da : if_addr;
                     is_data<=dr;
                     privileged<=dr && priv==3 && status[17] ? status[12:11]!=0 : priv!=0;
                     write_req<=dr && (|ds || (atom[5] && atom[4:0]!=2));
-                    split<=0; failed<=0; access_error<=0; killed<=0;
-                    state<=XLATE;
+                    failed<=0; access_error<=0; killed<=0;
+                    // For a bare non-atomic write, overlap the tag lookup
+                    // with AW/W. Hold the old beat until a successful B.
+                    if(direct) begin
+                        pa<=da;
+                        if(|ds && !atom[5]) begin
+                            state<=WRITE; sent_aw<=0; sent_w<=0;
+                            store_probe<=1; reserved<=0;
+                            store_data<=dw; strobes<=ds;
+                        end else if(!atom[5] && early_hit) begin
+                            answer<=words; state<=DONE;
+                        end else state<=LOOKUP;
+                    end
+                    else state<=XLATE;
                 end
                 XLATE: begin
                     if(killed && !is_data) state<=IDLE;
@@ -182,60 +222,59 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000)(
                 end
                 LOOKUP: begin
                     if((is_data && atom[5] && !ram) || (!is_data && !ram && pa[63:12]!=1)) begin reject; access_error<=1; end
+                    else if(!is_data) state<=READ;
                     else if(write_req && (!atom[5] || atom[4:0]==3)) begin
                         reserved<=0;
                         if(atom[5] && (!reserved || reservation!=pa || reserved_word!=word_access)) begin
                             answer<=64'd1<<{pa[2:0],3'b0}; state<=DONE;
                         end else begin
                             answer<=0; state<=WRITE; sent_aw<=0; sent_w<=0;
+                            update_line<=cached;
+                            beat<=words;
                             store_data<=dw;
                             strobes<=atom[5] ? (word_access ? 8'h0f<<pa[2:0] : 8'hff) : ds;
                         end
-                    end else if(cached) begin beat<=words; state<=EXEC; end
+                    end else if(cached) begin
+                        beat<=words; answer<=words;
+                        state<=atom[5] ? EXEC : DONE;
+                    end
                     else state<=READ;
                 end
                 READ: if(arready) state<=RESP;
                 RESP: if(rvalid) begin
                     if(|rresp || rid || !rlast) begin reject; access_error<=1; end
                     else begin
-                        beat<=rdata; state<=EXEC;
-                        if(ram) begin
-                            present[ci]<=1;
-                        end
+                        beat<=rdata; answer<=rdata;
+                        state<=is_data && atom[5] ? EXEC : DONE;
                     end
                 end
                 EXEC: begin
-                    state<=DONE;
-                    if(!is_data) begin
-                        if(split) answer<={32'b0,beat[15:0],low};
-                        else if(va[2:0]==6 && window[1:0]==3) begin
-                            split<=1; low<=window[15:0]; va<=va+2; state<=XLATE;
-                        end else answer<=window;
+                    if(atom[4:0]==2) begin
+                        reserved<=1; reservation<=pa; reserved_word<=word_access; state<=DONE;
                     end else begin
-                        answer<=beat;
-                        if(atom[5] && atom[4:0]==2) begin reserved<=1; reservation<=pa; reserved_word<=word_access; end
-                        else if(atom[5]) begin
-                            reserved<=0; sent_aw<=0; sent_w<=0; state<=WRITE;
-                            store_data<=update<<{pa[2:0],3'b0};
-                            strobes<=word_access ? 8'h0f<<pa[2:0] : 8'hff;
-                        end
+                        reserved<=0; sent_aw<=0; sent_w<=0; state<=WRITE;
+                        update_line<=1;
+                        store_data<=update<<{pa[2:0],3'b0};
+                        strobes<=word_access ? 8'h0f<<pa[2:0] : 8'hff;
                     end
                 end
                 WRITE: begin
+                    if(store_probe) begin
+                        update_line<=cached;
+                        beat<=words;
+                        store_probe<=0;
+                    end
                     if(awready) sent_aw<=1;
                     if(wready) sent_w<=1;
                     if((sent_aw || awready) && (sent_w || wready)) state<=ACK;
                 end
                 ACK: if(bvalid) begin
-                    // An AMO miss filled this index after the synchronous tag read.
-                    if(ram) present[ci]<=0;
                     if(|bresp || bid) begin reject; access_error<=1; end
                     else state<=DONE;
                 end
                 default: state<=IDLE;
             endcase
-            if(flush && !is_data) killed<=1;
-            if(invalidate) present<=0;
+            if(redirect && !is_data) killed<=1;
             if(shoot || (state==PTE && killed)) tv<=0;
         end
     end

@@ -3,6 +3,11 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 out=build/rv64/system
 mkdir -p "$out"
+for prefetch in 0 1; do
+    iverilog -g2012 -s exn_fetch64_tb -Pexn_fetch64_tb.PREFETCH=$prefetch \
+        -o "$out/fetch" -f rtl/rv64/filelist.f tb/exn_fetch64_tb.sv
+    vvp "$out/fetch"
+done
 if [[ ${TOOLCHAIN:-llvm} == gcc ]]; then
     cc=("${RV_PREFIX:-riscv64-unknown-elf-}gcc")
     objcopy="${RV_PREFIX:-riscv64-unknown-elf-}objcopy"

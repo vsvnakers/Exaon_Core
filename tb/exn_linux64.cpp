@@ -62,11 +62,17 @@ int main(int argc,char**argv) {
         d.awready=!write_wait && !aw && !d.bvalid && n%3!=0;
         d.wready=!write_wait && !w && !d.bvalid && n%4!=0;
         d.clk=0; d.eval();
-        if(d.rootp->exn_soc64__DOT__core__DOT__state==7 && d.rootp->exn_soc64__DOT__core__DOT__pa>=0x80000000) {
-            auto pa=d.rootp->exn_soc64__DOT__core__DOT__pa;
-            if(d.rootp->exn_soc64__DOT__core__DOT__beat!=read64(pa)) {
+        // Check all successful RAM loads at DONE, including the early hit
+        // path, and the original value entering AMO execution at EXEC.
+        const auto *r=d.rootp;
+        const auto state=r->exn_soc64__DOT__core__DOT__state;
+        const auto pa=r->exn_soc64__DOT__core__DOT__pa;
+        if(memory(pa) && (state==7 || (state==10 && r->exn_soc64__DOT__core__DOT__is_data &&
+           !r->exn_soc64__DOT__core__DOT__write_req && !r->exn_soc64__DOT__core__DOT__failed))) {
+            auto got=state==7 ? r->exn_soc64__DOT__core__DOT__beat : r->exn_soc64__DOT__core__DOT__answer;
+            if(got!=read64(pa)) {
                 fprintf(stderr,"cache mismatch %" PRIx64 " expected %" PRIx64 " got %" PRIx64 "\n",
-                        uint64_t(pa),read64(pa),uint64_t(d.rootp->exn_soc64__DOT__core__DOT__beat));
+                        uint64_t(pa),read64(pa),uint64_t(got));
                 return 3;
             }
         }
