@@ -3,13 +3,14 @@
 module x1_front import x1_pkg::*; #(
     parameter int W=4, DEPTH=64,
     parameter word_t RESET_PC=64'h80000000,
-    parameter bit ADVANCED=1, PREDICT=1
+    parameter bit FAST=1, ADVANCED=1, PREDICT=1
 )(
     input logic clk,rst,redirect,
     input prediction_t restore,
-    output word_t fetch_pc,
+    output word_t fetch_pc,fetch_next,
     output logic request,
     input logic hit,error,
+    input logic [3:0] fetch_fault,
     input logic [511:0] line,
     output decode_t bundle[W],
     output prediction_t prediction,
@@ -41,15 +42,19 @@ module x1_front import x1_pkg::*; #(
         wire [31:0] raw=window[{pos[j],3'b0}+:32];
         wire [31:0] expanded;
         wire bad; wire short_ins=raw[1:0]!=3;
+`ifdef EXN_RV64_FD
+        exn_rvcd64 expand(raw[15:0],expanded,bad);
+`else
         exn_rvc_dec #(.XLEN(64)) expand(raw[15:0],expanded,bad);
+`endif
         wire [6:0] endpos=pos[j]+(short_ins ? 2 : 4);
         wire full=endpos<=available;
         wire [31:0] i=short_ins ? expanded : raw;
         wire keep=!stop[j] && (full || (j==0 && error));
         assign data[j].ins=error ? 0 : i;
         assign data[j].pc=pc+word_t'(pos[j]);
-        assign data[j].compressed=short_ins;
-        assign data[j].fault=error ? 1 : (bad && short_ins) ? 2 : 0;
+        assign data[j].compressed=error ? split : short_ins;
+        assign data[j].fault=error ? fetch_fault : (bad && short_ins) ? 2 : 0;
         assign pos[j+1]=keep ? endpos : pos[j];
         assign stop[j+1]=!keep || control(i) || serial(i) || error || (bad && short_ins);
     end
@@ -65,13 +70,17 @@ module x1_front import x1_pkg::*; #(
     x1_predict #(.ADVANCED(ADVANCED),.PREDICT(PREDICT)) predictor(
         .clk,.rst,.accept(fire),.redirect,.request(last),.restore,.prediction(predicted),
         .train,.actual,.retired,.original,.resolved);
+    // Present the next set before the SRAM edge, including split RVC fetches.
+    assign fetch_next=rst ? RESET_PC : redirect ? restore.target :
+        fire ? predicted.target : request && hit && boundary ? pc+2 : fetch_pc;
     prediction_t targets[DEPTH];
     logic [3:0] sizes[DEPTH];
-    assign prediction=targets[head[Q-1:0]];
-    assign count=head==tail ? 0 : sizes[head[Q-1:0]];
+    wire direct=FAST && head==tail && fire;
+    assign prediction=direct ? predicted : targets[head[Q-1:0]];
+    assign count=direct ? n : head==tail ? 0 : sizes[head[Q-1:0]];
     for(genvar j=0;j<W;j++) begin : slots
         decode_t storage[DEPTH];
-        assign bundle[j]=storage[head[Q-1:0]];
+        assign bundle[j]=direct ? data[j] : storage[head[Q-1:0]];
         always_ff @(posedge clk) if(fire) storage[tail[Q-1:0]]<=data[j];
     end
     always_ff @(posedge clk) begin

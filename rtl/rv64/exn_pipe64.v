@@ -242,7 +242,15 @@ module exn_pipe64 #(
     wire [2:0] frm;
     wire [4:0] fp_flags;
     wire fp_dirty;
-    exn_fp64 fpu(.clk(clk),.rst(rst),.inst(inst),.enable(|status[14:13]),.x(a),.frm(frm),
+    exn_fp64 fpu(.clk(clk),.rst(rst),
+`ifdef X1_FP_OOO
+        .scalar_inst(inst),.q_valid(1'b0),.q_tag('0),.q_inst('0),.q_a('0),.q_b('0),.q_c('0),
+        .flush(1'b0),.q_write('0),.q_rd('0),.q_data('0),
+        .q_accept(),.q_done(),.q_dest(),.q_result(),.q_flags(),.regs(),
+`else
+        .inst(inst),
+`endif
+        .enable(|status[14:13]),.x(a),.frm(frm),
         .start(start),.commit(issue && !trap),.load_commit(mfp && !memory_wait && !mfault),
         .loaded(mem[133:70]),.single_load(mf==2),.load_rd(dest),
         .load(fp_load),.store(fp_store),.compute(fp_op),.to_x(fp_to_x),.ready(fp_ready),
@@ -255,6 +263,7 @@ module exn_pipe64 #(
     wire [3:0] fault_code=store_error ? 4'd7 : mfault ? (data_access ? (write_fault ? 7 : 5) : (write_fault ? 15 : 13)) :
         pf ? (access ? 1 : 12) : bad || (!legal && !amo && op!=7'h73) ? 2 :
         misaligned && amo ? (inst[31:27]==2 ? 5 : 7) : misaligned ? (store ? 6 : 4) : 0;
+    wire unused_interrupt;
     exn_priv64 #(.ENABLED(PRIV)) priv_unit(
         .clk(clk),.rst(rst),.fire(issue || mfault),.pc(trap_pc),.inst(inst),.a(a),
         .fault(fault_code),.fault_addr(store_error ? sb_addr : mfault ? maddr : pf ? xpc+(split ? 64'd2 : 0) : addr),
@@ -263,7 +272,7 @@ module exn_pipe64 #(
         .fp_dirty(fp_dirty),.fp_flags(fp_flags),.frm(frm),
 `endif
         .page(page),.machine(machine),.execute(execute),.store(protect_write),.allow(allow),.locked(locked),
-        .retire(retire),.dual(dual),.priv(priv),.satp(satp),.status(status),
+        .retire_count({2'b0,dual,retire && !dual}),.inhibit_irq(1'b0),.interrupt(unused_interrupt),.priv(priv),.satp(satp),.status(status),
         .trap(trap),.trap_cause(trap_cause),.target(target),.redirect(sys_redirect),.value(csr_value));
     wire replay_tail=two && !legal2;
     wire fence=op==7'h0f;

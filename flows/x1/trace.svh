@@ -22,7 +22,7 @@ always @(posedge clk) if(rst_n && fd!=0) begin
     end
     if(dut.cpu.issue) begin
         if(dut.cpu.trap) $fatal(1,"P4 exception in trace");
-        fifo[tail%32]={dut.cpu.xpc,dut.cpu.inst,(dut.cpu.load || dut.cpu.store) ? dut.cpu.addr : 64'b0};
+        fifo[tail%32]={dut.cpu.xpc,dut.cpu.inst,(dut.cpu.load || dut.cpu.store || dut.cpu.amo) ? dut.cpu.addr : 64'b0};
         tail++;
         if(dut.cpu.two && dut.cpu.legal2) begin
             fifo[tail%32]={dut.cpu.pc1,dut.cpu.second,64'b0};

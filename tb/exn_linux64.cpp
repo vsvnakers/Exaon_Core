@@ -36,6 +36,7 @@ static void write64(uint64_t a,uint64_t v,unsigned en) {
     if(memory(a)) ram[(a-0x80000000)/8]=x;
 }
 int main(int argc,char**argv) {
+    Verilated::commandArgs(argc,argv);
     if(argc!=4 && argc!=2) return 2;
     bool directed=argc==2;
     // On unmapped requests, exercise DECERR, wrong IDs and malformed RLAST.
@@ -50,7 +51,7 @@ int main(int argc,char**argv) {
     uint64_t users=0,retired=0,pairs=0,reads=0,writes=0;
     bool stalled_ar=false,stalled_aw=false,stalled_w=false;
     uint64_t prev_ar=0,prev_aw=0,prev_w=0;
-    unsigned prev_st=0;
+    unsigned prev_st=0,prev_ar_control=0,prev_aw_control=0;
     d.rlast=1;
     d.rx_valid=0; d.rx_data=0;
     d.rvalid=d.bvalid=d.rid=d.bid=0;
@@ -68,6 +69,7 @@ int main(int argc,char**argv) {
         d.awready=!write_wait && !aw && !d.bvalid && n%3!=0;
         d.wready=!write_wait && !w && !d.bvalid && n%4!=0;
         d.clk=0; d.eval();
+#ifndef EXN_X1_SYSTEM
         // Include speculative hits, translated hits, critical responses,
         // single reads and the original value entering AMO execution.
         const auto *r=d.rootp;
@@ -114,15 +116,30 @@ int main(int argc,char**argv) {
             if(pending.size()>4) return 16;
             if(pending.size()>deepest) deepest=pending.size();
         }
+#endif
+#ifdef EXN_X1_SYSTEM
+        const auto count=d.rootp->exn_soc64__DOT__core__DOT__commits;
+        retired+=count;
+        users+=d.priv==0 ? count : 0;
+        pairs+=count>=2;
+#endif
         bool rr=d.rready && d.rvalid, br=d.bready && d.bvalid;
         bool ar=d.arready && d.arvalid;
         bool wrap=d.arlen==7 && d.arburst==2 && d.arsize==3 && !(d.araddr&7) && d.araddr>=0x80000000;
+#ifdef EXN_X1_SYSTEM
+        wrap=d.arlen==7 && d.arburst==1 && d.arsize==3 && !(d.araddr&63);
+#endif
         if (ar && (d.arid || d.arsize>3 || (!wrap && (d.arlen || d.arburst!=1)))) return 5;
         if (d.awvalid && (d.awid || d.awlen || d.awsize>3 || d.awburst!=1)) return 6;
         if (d.wvalid && !d.wlast) return 7;
         if (directed) {
-            if (stalled_ar && (!d.arvalid || d.araddr!=prev_ar)) return 9;
-            if (stalled_aw && (!d.awvalid || d.awaddr!=prev_aw)) return 10;
+            const unsigned ar_control=d.arlen | d.arsize<<8 | d.arburst<<11 | d.arprot<<13 |
+                d.arcache<<16 | d.arid<<20 | d.arlock<<21 | d.arqos<<22;
+            const unsigned aw_control=d.awlen | d.awsize<<8 | d.awburst<<11 | d.awprot<<13 |
+                d.awcache<<16 | d.awid<<20 | d.awlock<<21 | d.awqos<<22;
+            if (stalled_ar && (!d.arvalid || d.araddr!=prev_ar || ar_control!=prev_ar_control)) return 9;
+            if (stalled_aw && (!d.awvalid || d.awaddr!=prev_aw || aw_control!=prev_aw_control)) return 10;
+            prev_ar_control=ar_control; prev_aw_control=aw_control;
             if (stalled_w && (!d.wvalid || d.wdata!=prev_w || d.wstrb!=prev_st)) return 11;
             stalled_ar=d.arvalid && !d.arready;
             stalled_aw=d.awvalid && !d.awready;
@@ -131,7 +148,11 @@ int main(int argc,char**argv) {
         }
         uint64_t addr=d.araddr;
         if(directed && ar && wrap && !(d.arprot&4)) {
+#ifdef EXN_X1_SYSTEM
+            poison=!damaged && (addr&0xfff)==0x600;
+#else
             poison=!damaged && (addr&0xfff)==0x638;
+#endif
             if(damaged && (addr&0xfff)==0x600) retried=true;
         }
         if(d.awready && d.awvalid) { wa=d.awaddr; aw=true; }
@@ -180,18 +201,22 @@ int main(int argc,char**argv) {
             putchar(d.tx_data); fflush(stdout);
             logbuf+=char(d.tx_data);
         }
+#ifndef EXN_X1_SYSTEM
         users+=d.user_retire;
         retired+=d.retire+d.dual;
         pairs+=d.dual;
-        if((directed && n%10000==0) || n%50000000==0) {
+#endif
+        if((directed && n%10000==0) || n%5000000==0) {
             fprintf(stderr,"%llu pc=%llx mode=%d\n",(unsigned long long)n,(unsigned long long)d.pc,d.priv);
         }
         if(n%65536==0 && logbuf.find("Kernel panic")!=std::string::npos) return 4;
         if(directed && logbuf.find("RV64 SYSTEM PASS")!=std::string::npos) {
             printf(" cycles=%llu retired=%llu pairs=%llu\n", (unsigned long long)n,
                    (unsigned long long)retired,(unsigned long long)pairs);
+#ifndef EXN_X1_SYSTEM
             printf("store queue peak=%u forwarded=%u\n",deepest,forwarded);
             if(fault==2 && (deepest!=4 || !forwarded)) return 17;
+#endif
             if(!damaged || !retried) {
                 fprintf(stderr,"missing tail fault or line retry\n");
                 return 13;

@@ -3,6 +3,7 @@
 struct X1Check {
     std::ifstream ref;
     uint64_t checked=0,replays=0,ooo=0,wrong=0,branches=0,forward=0,conflicts=0,fold=0;
+    uint64_t read_bank=0,write_bank=0,late=0,bypass=0;
     unsigned peak=0,window=0,max_issue=0,max_commit=0;
     int timer=0;
     explicit X1Check(const char *file):ref(file,std::ios::binary) {
@@ -15,6 +16,8 @@ struct X1Check {
             exit(3);
         }
         if(timer==1) {
+            read_bank+=d.read_collision; write_bank+=d.write_collision;
+            late+=d.late_operand; bypass+=d.bypassed;
             replays+=d.replay; ooo+=d.reordered; wrong+=d.missed; branches+=d.branch; conflicts+=d.conflict;
             forward+=d.forwarded; fold+=d.folded;
             peak=std::max(peak,unsigned(d.outstanding)); window=std::max(window,unsigned(d.occupancy));
@@ -36,7 +39,7 @@ struct X1Check {
     }
     void finish() {
         if(timer!=2) {fprintf(stderr,"Incomplete timing window\n"); exit(5);}
-        printf("ooo=%llu wrong=%llu branches=%llu conflicts=%llu forwarded=%llu fold=%llu peak=%u rob=%u issue=%u commit=%u replays=%llu checked=%llu\n",
-               ooo,wrong,branches,conflicts,forward,fold,peak,window,max_issue,max_commit,replays,checked);
+        printf("ooo=%llu wrong=%llu branches=%llu conflicts=%llu forwarded=%llu fold=%llu peak=%u rob=%u issue=%u commit=%u replays=%llu checked=%llu read_bank=%llu write_bank=%llu late=%llu bypass=%llu\n",
+               ooo,wrong,branches,conflicts,forward,fold,peak,window,max_issue,max_commit,replays,checked,read_bank,write_bank,late,bypass);
     }
 };

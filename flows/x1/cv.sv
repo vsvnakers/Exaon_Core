@@ -1,7 +1,8 @@
 // Match the shared LP64 harness. Instrumentation is outside the DUT.
 module cv import x1_pkg::*; #(
-    parameter int W=4, R=64, P=128, IQ=32, LD=2, ST=1, MUL=1, LQ=24, SQ=16, INDEX=8,
+    parameter int W=4, R=64, P=128, IQ=32, LD=2, ST=1, MUL=1, LQ=24, SQ=16, INDEX=8, BANK_BITS=4,
     parameter bit CLUSTER=0, SPECULATE=1, PAIR_DEP=1,
+    parameter bit BALANCE=1, RESERVE=1, FAST=1,
     parameter bit ADVANCED=1, PREDICT=1, FOLD=1, PREFETCH=1
 )(
     input logic clk,rst_n,
@@ -33,6 +34,7 @@ module cv import x1_pkg::*; #(
     output logic [7:0] outstanding,
     output logic [3:0] folded,
     output logic [15:0] occupancy,
+    output logic read_collision,write_collision,late_operand,bypassed,
     output word_t fetch_pc,head_pc
 );
     word_t timer;
@@ -43,9 +45,20 @@ module cv import x1_pkg::*; #(
         assign ins[j]=retired[j].ins;
     end
     assign fetch_pc=dut.fetch_pc;
-    assign head_pc=dut.rob[dut.h].u.pc;
+    assign read_collision=dut.read_collision;
+    assign write_collision=dut.write_collision;
+    assign late_operand=dut.late_operand;
+    logic [2*W-1:0] active_reads;
+    for(genvar j=0;j<W;j++) begin : monitor
+        assign active_reads[2*j+:2]={2{dut.rr_pass[j]}};
+    end
+    assign bypassed=|(dut.rd_forward & active_reads);
+    assign head_pc=dut.rob[0].u.pc;
     assign m_axi_awid=0; assign m_axi_arid=0;
-    assign m_axi_arlen=7; assign m_axi_arsize=3; assign m_axi_arburst=1;
+    assign m_axi_arburst=1;
+`ifndef EXN_X1_SYSTEM
+    assign m_axi_arlen=7; assign m_axi_arsize=3;
+`endif
     assign m_axi_awlen=0; assign m_axi_awburst=1; assign m_axi_wlast=1;
     logic arvalid,arready,rready,rvalid,rlast,awvalid,awready,wvalid,wready;
     word_t araddr,rdata;
@@ -78,8 +91,19 @@ module cv import x1_pkg::*; #(
     assign m_axi_awvalid=awvalid; assign awready=m_axi_awready;
     assign m_axi_wvalid=wvalid; assign wready=m_axi_wready;
 `endif
-    x1_core #(.INDEX(INDEX),.W(W),.R(R),.P(P),.IQ(IQ),.LD(LD),.ST(ST),.MUL(MUL),.LQ(LQ),.SQ(SQ),
+    // Keep x1_axi64's issue, memory and predictor parameters. Use the
+    // common benchmark reset vector and export the differential trace.
+    x1_core #(
+`ifdef X1_SYS_GEOMETRY
+        .M(4),
+`endif
+        .BANK_BITS(BANK_BITS),.TRACE_VALUES(1'b1),.INDEX(INDEX),.W(W),.R(R),.P(P),.IQ(IQ),.LD(LD),.ST(ST),.MUL(MUL),.LQ(LQ),.SQ(SQ),
+        .BALANCE(BALANCE),.RESERVE(RESERVE),.FAST(FAST),
         .CLUSTER(CLUSTER),.PAIR_DEP(PAIR_DEP),.SPECULATE(SPECULATE),.ADVANCED(ADVANCED),.PREDICT(PREDICT),.FOLD(FOLD),.PREFETCH(PREFETCH)) dut(
+`ifdef EXN_X1_SYSTEM
+        .mtip(1'b0),.msip(1'b0),.seip(1'b0),.priv(),.io_read(),.read_code(),
+        .arlen(m_axi_arlen),.arsize(m_axi_arsize),
+`endif
         .rst(!rst_n),.awaddr(m_axi_awaddr),.awsize(m_axi_awsize),
         .wdata(m_axi_wdata),.wstrb(m_axi_wstrb),.bvalid(m_axi_bvalid),.bready(m_axi_bready),
         .bresp(m_axi_bresp),.bid(m_axi_bid),.*);

@@ -31,7 +31,7 @@ for test in tests:
         row[variant + "_reads"] = data["reads"]
     print(row, flush=True)
     rows.append(row)
-with (out / "scans.csv").open("w", newline="") as f:
+with (out / "p13-scans.csv").open("w", newline="") as f:
     w = csv.DictWriter(f, rows[0].keys(), lineterminator="\n")
     w.writeheader()
     w.writerows(rows)

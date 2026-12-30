@@ -95,7 +95,15 @@ module exn_soc64 #(
             end
         end
     end
+`ifdef EXN_X1_SYSTEM
+    x1_axi64 #(.RESET_PC(RESET_PC)
+`ifdef EXN_X1_WIDE
+        ,.W(8),.R(256),.P(256),.IQ(48),.BANK_BITS(4)
+`endif
+    ) core(
+`else
     exn_axi64 #(.RESET_PC(RESET_PC),.LOAD_BYPASS(LOAD_BYPASS)) core(
+`endif
         .clk(clk),.rst(rst),.araddr(araddr),.awaddr(awaddr),.wdata(wdata),.wstrb(wstrb),
         .arvalid(car),.rready(cr),.awvalid(caw),.wvalid(cw),.bready(cb),
         .arready(uart ? uar : plic ? par : clint ? !tr : arready),

@@ -74,6 +74,17 @@ def run(name):
 with ThreadPoolExecutor(jobs) as pool:
     results = list(pool.map(run, args.names or baseline.keys()))
 if not args.names:
+    if args.variant == "wide-fd" and not args.uart and args.latency == 1:
+        with (root / "flows/x1/p13-results.csv").open() as f:
+            p13 = {row["test"]: row for row in csv.DictReader(f)}
+        if len(results) != len(p13):
+            raise ValueError("Incomplete P13 comparison")
+        for row in results:
+            old = p13[row["test"]]
+            for key in ("sha256", "retired", "crc", "checked", "cycles"):
+                if row[key] != old["wide" if key == "cycles" else key]:
+                    raise ValueError(f"{row['test']}: P13 {key} changed")
+        print(f"{len(results)} integer workloads match the P13 eight-wide baseline")
     with (folder / "results.csv").open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(results[0]), lineterminator="\n")
         w.writeheader()

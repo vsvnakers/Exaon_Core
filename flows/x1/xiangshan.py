@@ -29,7 +29,7 @@ def verify_image(row):
     return path
 
 
-with (root / "flows/x1/uart.csv").open() as f:
+with (root / "flows/x1/p13-uart.csv").open() as f:
     tests = list(csv.DictReader(f))
 if args.action == "verify":
     for row in tests:

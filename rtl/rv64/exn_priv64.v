@@ -6,7 +6,10 @@ module exn_priv64 #(parameter ENABLED=1)(
     input [63:0] a,
     input [3:0] fault,
     input [63:0] fault_addr,timer,
-    input mtip,msip,meip,seip,retire,dual,
+    input mtip,msip,meip,seip,
+    input [3:0] retire_count,
+    input inhibit_irq,
+    output interrupt,
     input [63:12] page,
     input machine,execute,store,
     output allow,locked,
@@ -103,7 +106,8 @@ module exn_priv64 #(parameter ENABLED=1)(
         (csr && known && !denied && priv>=num[9:8] && !(write && num[11:10]==3)));
     wire [63:0] eligible=mip & mie & ((priv!=3 || status[3] ? ~mideleg : 0) |
         (priv==0 || (priv==1 && status[1]) ? mideleg : 0));
-    wire irq=ENABLED && |eligible && fault==0;
+    wire irq=ENABLED && |eligible && fault==0 && !inhibit_irq;
+    assign interrupt=irq;
     wire [3:0] irq_num=eligible[11]?11:eligible[3]?3:eligible[7]?7:eligible[9]?9:eligible[1]?1:5;
     assign trap_cause=irq ? irq_num : fault!=0 ? fault : brk ? 3 : ecall ? 8+{2'b0,priv} : 2;
     assign trap=irq || fault!=0 || illegal || brk || ecall || (!ENABLED && sys);
@@ -131,7 +135,7 @@ module exn_priv64 #(parameter ENABLED=1)(
             end
 `endif
             cycles<=cycles+1;
-            retired<=retired+{63'b0,retire}+{63'b0,dual};
+            retired<=retired+{60'b0,retire_count};
             if(fire && ENABLED) begin
                 if(trap) begin
                     if(to_s) begin

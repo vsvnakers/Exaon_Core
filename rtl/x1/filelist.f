@@ -1,6 +1,13 @@
 rtl/x1/x1_pkg.sv
 rtl/x1/x1_predict.sv
 rtl/x1/x1_front.sv
+rtl/x1/x1_sram.sv
 rtl/x1/x1_cache.sv
 rtl/x1/x1_csr.sv
+rtl/x1/x1_prf_bank.sv
+rtl/x1/x1_prf.sv
+rtl/x1/x1_select.sv
+rtl/x1/x1_fp_queue.sv
+rtl/x1/x1_serial.sv
+rtl/x1/x1_mmu.sv
 rtl/x1/x1_core.sv

@@ -10,6 +10,13 @@
 #include <vector>
 
 static constexpr uint64_t ram = 0x80000000, io = 0x40000000;
+// Eight original faults, ten atomic faults/traps, two disabled FP
+// accesses, one interrupt and (when enabled) six FP fault cases.
+#ifdef X1_TEST_FD
+static constexpr int expected_traps=27;
+#else
+static constexpr int expected_traps=21;
+#endif
 struct Burst { uint64_t line; int delay, beat; };
 static int run(const char *path, unsigned seed, bool speculate) {
     std::mt19937 rng(seed);
@@ -28,7 +35,7 @@ static int run(const char *path, unsigned seed, bool speculate) {
     };
 #endif
     std::deque<Burst> reads;
-    bool aw=false,w=false,irq=true;
+    bool aw=false,w=false,irq=false,interrupt_sent=false;
     uint64_t addr=0,data=0;
     int mask=0,delay=-1,traps=0,replays=0,ooo=0;
     unsigned peak=0;
@@ -91,7 +98,10 @@ static int run(const char *path, unsigned seed, bool speculate) {
             held_ar=d.m_axi_arvalid && !d.m_axi_arready; old_ar=d.m_axi_araddr;
             held_aw=d.m_axi_awvalid && !d.m_axi_awready; old_aw=d.m_axi_awaddr;
             held_w=d.m_axi_wvalid && !d.m_axi_wready; old_data=d.m_axi_wdata; old_strb=d.m_axi_wstrb;
-            if(d.take_irq) irq=false;
+            if(d.take_irq) {
+                if(!interrupt_sent || aw || w || delay>=0) return fail("IRQ during AMO");
+                irq=false;
+            }
             traps+=d.take_irq || d.exception;
             replays+=d.replay; ooo+=d.reordered;
             if(d.m_axi_rvalid && d.m_axi_rready) {
@@ -107,7 +117,11 @@ static int run(const char *path, unsigned seed, bool speculate) {
             }
             if(d.m_axi_awvalid && d.m_axi_awready) {
                 aw=true; addr=d.m_axi_awaddr;
-                if(addr!=io && addr!=ram+0x30000 && addr!=ram+0x10000 &&
+                if(addr==ram+0x10008) {
+                    if(interrupt_sent) return fail("repeated AMO write");
+                    interrupt_sent=true; irq=true;
+                } else if(addr!=io && addr!=ram+0x30000 && addr!=ram+0x10000 &&
+                   (addr<ram+0x3fff00 || addr>=ram+0x400000) && // C stack
                    (addr<ram || addr>=ram+0x1000)) return fail("wrong-path store");
             }
             if(d.m_axi_wvalid && d.m_axi_wready) {
@@ -120,7 +134,7 @@ static int run(const char *path, unsigned seed, bool speculate) {
 #ifdef X1_DEVICE_TEST
                     if(returned!=128) return fail("device progress");
 #endif
-                    if(data || mask!=15 || traps!=9 || irq || !ooo ||
+                    if(data || mask!=15 || traps!=expected_traps || !interrupt_sent || irq || !ooo ||
                        (speculate ? !replays : replays!=0) || peak<3) return fail("signature/coverage");
                     return 0;
                 }

@@ -388,28 +388,81 @@ bench-rv64-cache:
 	for variant in new nostream cluster; do bash flows/rv64/perf/build.sh $$variant || exit 1; done
 	RV_PREFIX="$(RV_PREFIX)" python3 flows/rv64/perf/working_set.py
 
-# Experimental bare-machine OoO integer core. The system target stays on P4.
+# Experimental bare-machine OoO core. The system target stays on P4.
 .PHONY: x1-ref test-x1 test-x1-act bench-x1 model-x1 check-x1 bench-x1-cache bench-x1-uart
 x1-ref: compare-setup
 	bash flows/compare/programs.sh rv64
 	bash flows/x1/reference.sh
 	python3 flows/x1/run.py ref
 
-test-x1: compare-setup
+.PHONY: test-x1-banks test-x1-select
+test-x1-banks:
+	mkdir -p build/x1/banks
+	$(VERILATOR) --binary --timing --assert --top x1_banks_tb --Mdir build/x1/banks \
+		rtl/x1/x1_pkg.sv rtl/x1/x1_prf_bank.sv rtl/x1/x1_prf.sv rtl/x1/x1_sram.sv rtl/x1/x1_cache.sv tb/x1_banks_tb.sv
+	build/x1/banks/Vx1_banks_tb
+
+test-x1-select:
+	mkdir -p build/x1/select
+	$(VERILATOR) --binary --timing --assert --top x1_select_tb --Mdir build/x1/select \
+		rtl/x1/x1_select.sv tb/x1_select_tb.sv
+	build/x1/select/Vx1_select_tb
+
+test-x1: compare-setup test-x1-banks test-x1-select
 	bash flows/x1/stress.sh four six safe wide outer
+
+.PHONY: test-x1-system test-x1-linux
+test-x1-system: compare-setup
+	X1_FD=0 X1_WIDE=0 X1_MACRO=0 bash flows/x1/boot.sh directed
+	X1_FD=0 X1_WIDE=0 X1_MACRO=1 bash flows/x1/boot.sh directed
+	X1_FD=1 X1_WIDE=0 bash flows/x1/boot.sh directed
+	X1_FD=1 X1_WIDE=1 bash flows/x1/boot.sh directed
+
+test-x1-linux:
+	bash flows/x1/boot.sh
+
+.PHONY: test-x1-fd bench-x1-fd check-x1-fd
+test-x1-fd: compare-setup
+	X1_FD=1 bash flows/x1/stress.sh wide outer
+
+check-x1-fd:
+	bash flows/x1/check.sh wide-fd
 
 test-x1-act: compare-setup
 	ACT=1 bash flows/x1/build.sh wide
 	PATH="$(CURDIR)/build/compare/xpack-riscv-none-elf-gcc-15.2.0-1/bin:$$PATH" python3 flows/x1/act.py $(ACT_ARGS)
 	for v in four six; do ACT=1 bash flows/x1/build.sh $$v && \
 	  PATH="$(CURDIR)/build/compare/xpack-riscv-none-elf-gcc-15.2.0-1/bin:$$PATH" python3 flows/x1/act.py --replay --variant $$v || exit 1; done
+	python3 flows/x1/amo.py
 
 bench-x1: x1-ref
-	for v in base four six safe coarse unified wide l1small outer; do \
+	for v in p10 balanced p11 base four six safe coarse unified wide l1small outer; do \
 	  bash flows/x1/build.sh $$v && python3 flows/x1/run.py $$v || exit 1; done
+	python3 flows/x1/chains.py
+	cmp build/x1/chains/results.csv flows/x1/p13-chains.csv
 	python3 flows/x1/run.py wide --latency 12
 	python3 flows/x1/report.py
-	cmp build/x1/results.csv flows/x1/results.csv
+	cmp build/x1/p13-results.csv flows/x1/p13-results.csv
+
+.PHONY: bench-x1-system
+bench-x1-system: x1-ref
+	for v in sys2 sys8 phys8; do \
+	  bash flows/x1/build.sh $$v && python3 flows/x1/run.py $$v || exit 1; done
+	python3 flows/x1/report.py --system
+	cmp build/x1/p19-system.csv flows/x1/p19-system.csv
+
+.PHONY: bench-x1-macro
+bench-x1-macro: x1-ref
+	for v in wide macro; do \
+	  bash flows/x1/build.sh $$v && python3 flows/x1/run.py $$v || exit 1; done
+	cmp build/x1/wide/results.csv build/x1/macro/results.csv
+
+bench-x1-fd: x1-ref
+	bash flows/x1/reference.sh fd
+	X1_FD=1 bash flows/x1/build.sh wide
+	python3 flows/x1/run.py wide-fd
+	python3 flows/x1/chains.py --extensions
+	cmp build/x1/extensions/results.csv flows/x1/p17-extensions.csv
 
 model-x1: x1-ref
 	$(CXX) -std=c++17 -O3 -Wall -Wextra -Werror flows/x1/model.cpp -o build/x1/model
@@ -423,7 +476,7 @@ bench-x1-cache: compare-setup bench-rv64-cache
 	bash flows/x1/build.sh wide
 	bash flows/x1/build.sh outer
 	python3 flows/x1/cache.py
-	cmp build/x1/scans.csv flows/x1/scans.csv
+	cmp build/x1/p13-scans.csv flows/x1/p13-scans.csv
 
 bench-x1-uart: compare-setup
 	bash flows/compare/programs.sh rv64-xs
@@ -433,4 +486,4 @@ bench-x1-uart: compare-setup
 	bash flows/x1/build.sh wide
 	python3 flows/x1/run.py wide --uart
 	python3 flows/x1/report.py --uart
-	cmp build/x1/uart.csv flows/x1/uart.csv
+	cmp build/x1/p13-uart.csv flows/x1/p13-uart.csv

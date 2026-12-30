@@ -7,12 +7,27 @@ module x1_csr import x1_pkg::*; (
     input logic [3:0] fault,
     input logic irq,enable_irq,
     input word_t timer,
+    input logic fp_dirty,
+    input logic [4:0] fp_flags,
+    output logic fp_enable,
+    output logic [2:0] frm,
     output logic take_irq,
     output logic [3:0] exception,
     output word_t value,trap_pc
 );
     word_t cycles,instret,mtvec,mepc,mcause,mtval,scratch;
     logic mie,mpie,meie;
+`ifdef EXN_RV64_FD
+    logic [1:0] fs;
+    logic [4:0] flags;
+    assign fp_enable=|fs;
+    localparam word_t FD=64'h28;
+    wire word_t fp_status={&fs,48'b0,fs,13'b0};
+`else
+    assign fp_enable=0;
+    assign frm=0;
+    localparam word_t FD=0,fp_status=0;
+`endif
     wire [11:0] id=u.ins[31:20];
     wire [2:0] f=u.ins[14:12];
     wire system_op=u.ins[6:0]==7'h73;
@@ -24,11 +39,16 @@ module x1_csr import x1_pkg::*; (
     always_comb begin
         valid=1;
         case(id)
-            12'h300: value=64'h1800 | (word_t'(mie)<<3) | (word_t'(mpie)<<7);
+`ifdef EXN_RV64_FD
+            12'h001: begin value=word_t'(flags); valid=fp_enable; end
+            12'h002: begin value=word_t'(frm); valid=fp_enable; end
+            12'h003: begin value=word_t'({frm,flags}); valid=fp_enable; end
+`endif
+            12'h300: value=fp_status | 64'h1800 | (word_t'(mie)<<3) | (word_t'(mpie)<<7);
 `ifdef EXN_RV64_NO_B
-            12'h301: value=64'h8000000000001104;
+            12'h301: value=64'h8000000000001105 | FD;
 `else
-            12'h301: value=64'h8000000000001106;
+            12'h301: value=64'h8000000000001107 | FD;
 `endif
             12'h304: value=word_t'(meie)<<11;
             12'h305: value=mtvec;
@@ -56,9 +76,15 @@ module x1_csr import x1_pkg::*; (
     // 'fault' and interrupt are qualified with an actual head operation.
     always_ff @(posedge clk) begin
         if(rst) begin
+`ifdef EXN_RV64_FD
+            fs<=0; frm<=0; flags<=0;
+`endif
             cycles<=0; instret<=0; mtvec<=0; mepc<=0; mcause<=0; mtval<=0;
             scratch<=0; mie<=0; mpie<=0; meie<=0;
         end else begin
+`ifdef EXN_RV64_FD
+            if(fp_dirty) begin fs<=3; flags<=flags | fp_flags; end
+`endif
             cycles<=cycles+1'b1; instret<=instret+word_t'(commits);
             if(exception!=0 || take_irq) begin
                 mepc<=u.pc; mpie<=mie; mie<=0;
@@ -67,7 +93,17 @@ module x1_csr import x1_pkg::*; (
             end else if(commits!=0 && system_op) begin
                 if(mret) begin mie<=mpie; mpie<=1; end
                 if(write) case(id)
-                    12'h300: begin mie<=result[3]; mpie<=result[7]; end
+`ifdef EXN_RV64_FD
+                    12'h001: begin flags<=result[4:0]; fs<=3; end
+                    12'h002: begin frm<=result[2:0]; fs<=3; end
+                    12'h003: begin flags<=result[4:0]; frm<=result[7:5]; fs<=3; end
+`endif
+                    12'h300: begin
+                        mie<=result[3]; mpie<=result[7];
+`ifdef EXN_RV64_FD
+                        fs<=result[14:13];
+`endif
+                    end
                     12'h304: meie<=result[11];
                     12'h305: mtvec<={result[63:2],2'b0};
                     12'h340: scratch<=result;

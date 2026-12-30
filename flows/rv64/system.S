@@ -232,6 +232,21 @@ after_queue:
     addi t0,s0,0x600
     li t1,0x12345
     sd t1,0(t0)
+#ifdef EXN_X1_SYSTEM
+    # INCR line fills wait for RLAST. Reject a poisoned beat, then retry.
+    li s2,5
+    addi s3,t0,56
+    la s4,bad_fill
+    la s5,retry_fill
+    la t3,m_fault
+    csrw mtvec,t3
+bad_fill:
+    ld t2,56(t0)
+    j fail
+retry_fill:
+    la t3,fail
+    csrw mtvec,t3
+#endif
     ld t2,56(t0)
     bnez t2,fail
     ld t3,0(t0)

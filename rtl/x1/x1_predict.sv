@@ -77,6 +77,9 @@ module x1_predict import x1_pkg::*; #(
     wire [9:0] bw=w[9:0]^original.history[9:0]^original.history[19:10];
     logic [7:0] loop_tag[128];
     logic [127:0] loop_live;
+    // Training follows retirement. On short loops the iteration count
+    // can lag fetch by an entire trip through the loop.
+    localparam int SHORT_LOOP=32;
     logic [11:0] trips[128],iteration[128];
     logic [1:0] confidence[128];
     wire [6:0] lr=r[6:0],lw=w[6:0];
@@ -89,7 +92,7 @@ module x1_predict import x1_pkg::*; #(
                 if(!strong_vote[k] && bias_valid[br] && bias[br][1]==bias[br][0])
                     vote=bias[br][1];
             end
-            if(ins[31] && loop_live[lr] && loop_tag[lr]==request.pc[15:8] && &confidence[lr])
+            if(ins[31] && trips[lr]>12'(SHORT_LOOP) && loop_live[lr] && loop_tag[lr]==request.pc[15:8] && &confidence[lr])
                 vote=iteration[lr]!=trips[lr];
         end
         prediction.history=history;
