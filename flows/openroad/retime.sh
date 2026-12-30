@@ -6,9 +6,12 @@ from=${1:?Usage: retime.sh original_dir new_dir period_ns}
 out=${2:?Provide a new output directory}
 period=${3:?Provide a positive clock period in ns}
 [[ "$period" =~ ^[0-9]+([.][0-9]+)?$ ]] && awk -v p="$period" 'BEGIN {exit !(p>0)}' || exit 2
-test -s "$from/cts.odb"
+checkpoint=cts.odb
+if [[ ${FROM_CLOSED:-0} == 1 ]]; then checkpoint=closed.odb; fi
+test -s "$from/$checkpoint"
 mkdir "$out"
-cp "$from/cts.odb" "$out/"
+cp "$from/$checkpoint" "$out/cts.odb"
+printf '%s/%s\n' "$from" "$checkpoint" >"$out/source.txt"
 sed -E 's/ CLOCK_NS=[^ ]+//g' "$from/config.txt" | sed "s/$/ CLOCK_NS=$period/" >"$out/config.txt"
 for flag in ic-sram dc-sram video macros rv64 cv64; do
     if [[ -f "$from/$flag" ]]; then cp "$from/$flag" "$out/"; fi

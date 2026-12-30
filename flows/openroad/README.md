@@ -68,3 +68,7 @@ bash flows/openroad/retime.sh build/ram8 build/ram8-45 4.5
 ```
 
 Check final setup, hold and TNS before using the clock estimate. This is a placement-based experiment. Each repair run may resize different cells. See [the P1 comparison](../compare/HYBRID.md).
+
+## RV64
+
+See the [LP64 measurements and commands](../rv64/perf/README.md) for `measure.sh rv64` and `measure.sh cv64`. The former uses separate 8 KiB L1s by default and also accepts `RV64_L1_BITS=9` or `11` for 4 or 16 KiB per side. The latter uses the pinned CVA6 sources from `make compare-deps`. Use `check_rv64.sh` with both report directories after `make compare-rv64` to check the SRAM substitutions against RTL.

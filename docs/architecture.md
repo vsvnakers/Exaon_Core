@@ -2,7 +2,7 @@
 
 ## 1. System & Microarchitecture Overview
 
-The [RV64 path](../flows/rv64/README.md) shares XLEN-aware execution units with RV32. Its eight-stage `exn_core64` can retire two instructions in order. `exn_axi64` adds single-hart W/D atomics, a blocking 4 KiB unified cache, Sv39 translation and a single-beat 64-bit AXI4 master. `exn_soc64` connects a 64-bit CLINT, a one-source PLIC and a 16550-compatible console. The Linux test supplies external ROM and RAM and checks U-mode retirement. The rest of this document describes the default RV32 pipeline and SoC.
+The [RV64 path](../flows/rv64/README.md) shares XLEN-aware execution units with RV32. The eight-stage `exn_pipe64` retires up to two instructions in order. The stand-alone `exn_core64` retains its sliding 64-bit fetch window. `exn_axi64` adds a 32-entry BTB, a three-beat fetch queue, separate 8 KiB instruction and data caches, single-hart W/D atomics, Sv39 translation and a single-beat 64-bit AXI4 master. Instruction hits can overlap data accesses. Misses and page walks share one transaction slot. See the [LP64 comparison](../flows/rv64/perf/README.md). `exn_soc64` connects a 64-bit CLINT, a one-source PLIC and a 16550-compatible console. The Linux test supplies external ROM and RAM and checks U-mode retirement. The rest of this document describes the default RV32 pipeline and SoC.
 
 Exaon Core (`exn_axi4_top`) integrates an 8-stage in-order **RV32IMAC + Zicsr + Zifencei** processor (`exn_core`), a 2-level **Sv32 MMU** (`exn_mmu`), 2-way set-associative **L1 I/D caches**, a concurrent read/write **AXI4 master interface**, and optional internal Linux-capable SoC peripherals (**CLINT**, **SiFive PLIC**, **NS16550A UART**).
 
