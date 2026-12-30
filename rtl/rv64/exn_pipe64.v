@@ -18,7 +18,8 @@ module exn_pipe64 #(
     output [7:0] data_wstrb,
     output [1:0] data_size,
     input data_ready,data_fault,data_access,
-    input [63:0] data_rdata,
+    input [63:0] data_rdata,fast_data,
+    input fast_load,store_push,store_done,store_error,
     output [5:0] atomic_op,
     output reg halted,
     output reg [3:0] cause,
@@ -55,8 +56,8 @@ module exn_pipe64 #(
     wire use1=i1[6:0]!=7'h37 && i1[6:0]!=7'h17;
     wire use2=i1[6:0]==7'h33 || i1[6:0]==7'h3b || i1[6:0]==7'h63;
     wire pair=pair_ok && !fetch_fault && !(short0 && bad0) && !(short1 && bad1) &&
-        simple(i0) && (simple(i1) || i1[6:0]==7'h63) &&
-        (i0[11:7]==0 || ((!use1 || i0[11:7]!=i1[19:15]) && (!use2 || i0[11:7]!=i1[24:20]) &&
+        (simple(i0) || i0[6:0]==7'h03 || i0[6:0]==7'h23) && (simple(i1) || i1[6:0]==7'h63) &&
+        (i0[6:0]==7'h23 || i0[11:7]==0 || ((!use1 || i0[11:7]!=i1[19:15]) && (!use2 || i0[11:7]!=i1[24:20]) &&
                          (i1[6:0]==7'h63 || i0[11:7]!=i1[11:7])));
     assign fetch_step=(short0 ? 4'd2 : 4'd4)+(pair ? (short1 ? 4'd2 : 4'd4) : 4'd0);
     wire [63:0] next_fetch=pc+{60'b0,fetch_step};
@@ -107,15 +108,26 @@ module exn_pipe64 #(
     wire [7:0] lanes=8'hff >> (8-(1<<data_size));
     assign data_wstrb=data_valid && mstore ? lanes << maddr[2:0] : 0;
     assign data_wdata=msrc << {maddr[2:0],3'b0};
-    wire [63:0] bytes_in=data_rdata >> {maddr[2:0],3'b0};
-    reg [63:0] loaded;
-    always @* case(data_size)
-        0: loaded={{56{!mf[2] && bytes_in[7]}},bytes_in[7:0]};
-        1: loaded={{48{!mf[2] && bytes_in[15]}},bytes_in[15:0]};
-        2: loaded={{32{!mf[2] && bytes_in[31]}},bytes_in[31:0]};
-        default: loaded=bytes_in;
-    endcase
-    wire [139:0] mem={mw,mi[11:7],(mload || mamo) ? loaded : mvalue,mw2,md2,msecond};
+    function [63:0] extend_load;
+        input [63:0] raw;
+        input [2:0] offset,kind;
+        reg [63:0] bytes_in;
+        begin
+            bytes_in=raw >> {offset,3'b0};
+            case(kind[1:0])
+                0: extend_load={{56{!kind[2] && bytes_in[7]}},bytes_in[7:0]};
+                1: extend_load={{48{!kind[2] && bytes_in[15]}},bytes_in[15:0]};
+                2: extend_load={{32{!kind[2] && bytes_in[31]}},bytes_in[31:0]};
+                default: extend_load=bytes_in;
+            endcase
+        end
+    endfunction
+    // Keep the synchronous SRAM output off the same-cycle EX ALU path.
+    // Dependent consumers forward the aligned hit from MR one cycle later.
+    wire [63:0] loaded=extend_load(data_rdata,maddr[2:0],mf);
+    wire [63:0] result=(mload || mamo) ? loaded : mvalue;
+    wire [63:0] hit_result=extend_load(fast_data,maddr[2:0],mf);
+    wire [139:0] mem={mw,mi[11:7],fast_load ? hit_result : result,mw2,md2,msecond};
     function [63:0] snoop;
         input [4:0] r;
         input [63:0] original;
@@ -135,7 +147,7 @@ module exn_pipe64 #(
                 if(valid[1] && wb[69] && wb[68:64]==r) forward=wb[63:0];
                 if(valid[0] && mr[139] && mr[138:134]==r) forward=mr[133:70];
                 if(valid[0] && mr[69] && mr[68:64]==r) forward=mr[63:0];
-                if(mv && mem[139] && mem[138:134]==r) forward=mem[133:70];
+                if(mv && mem[139] && mem[138:134]==r) forward=result;
                 if(mv && mem[69] && mem[68:64]==r) forward=mem[63:0];
             end
         end
@@ -158,11 +170,27 @@ module exn_pipe64 #(
          inst[31:27]==16 || inst[31:27]==20 || inst[31:27]==24 || inst[31:27]==28);
     wire [63:0] addr=amo ? a : alu;
     wire misaligned=(load || store || amo) && |(addr[2:0] & ((3'd1<<f[1:0])-1'b1));
-    wire memory_wait=data_valid && !data_ready;
-    wire mfault=data_valid && data_ready && data_fault;
+    // The single buffered write owns its commit slot until B. Only
+    // side-effect-free younger groups may enter MEM/MR in the meantime.
+    reg sb_mr,sb_wb;
+    reg [63:0] sb_pc,sb_addr;
+    wire hold_wb=sb_wb && !store_done;
+    wire memory_wait=(data_valid && !data_ready) || hold_wb;
+    wire [4:0] dest=mi[11:7];
+    wire load_use=fast_load && xv && dest!=0 &&
+        ((op!=7'h37 && op!=7'h17 && op!=7'h6f && inst[19:15]==dest) ||
+         ((op==7'h23 || op==7'h33 || op==7'h3b || op==7'h63 || op==7'h2f) && inst[24:20]==dest) ||
+         (two && ((second[6:0]!=7'h37 && second[6:0]!=7'h17 && second[19:15]==dest) ||
+                  ((second[6:0]==7'h33 || second[6:0]==7'h3b || second[6:0]==7'h63) && second[24:20]==dest))));
+    wire trap,sys_redirect;
+    wire control=jump || op==7'h63 || (two && second[6:0]==7'h63);
+    wire defer=xv && (store_push || sb_mr) &&
+               (trap || control || op==7'h73 || op==7'h0f || (two && !legal2));
+    wire interlock=memory_wait || load_use || defer;
+    wire mfault=store_error || (data_valid && data_ready && data_fault);
     reg dividing;
     wire div_done;
-    wire start=xv && !memory_wait && !mfault && !halted && !rst;
+    wire start=xv && !interlock && !mfault && !halted && !rst;
     // Capture multiplier operands separately from forwarding and redirect.
     wire multiply=(op==7'h33 || op==7'h3b) && inst[31:25]==1 && !f[2];
     reg mul_ready;
@@ -175,16 +203,15 @@ module exn_pipe64 #(
     wire execution_ready=(!divide || div_done) && (!multiply || mul_ready);
     wire issue=start && execution_ready;
     wire [63:0] target,csr_value;
-    wire trap,sys_redirect;
     wire [3:0] trap_cause;
-    wire [63:0] trap_pc=mfault ? mpc : xpc;
+    wire [63:0] trap_pc=store_error ? sb_pc : mfault ? mpc : xpc;
     wire write_fault=mstore || (mamo && mi[31:27]!=2);
-    wire [3:0] fault_code=mfault ? (data_access ? (write_fault ? 7 : 5) : (write_fault ? 15 : 13)) :
+    wire [3:0] fault_code=store_error ? 4'd7 : mfault ? (data_access ? (write_fault ? 7 : 5) : (write_fault ? 15 : 13)) :
         pf ? (access ? 1 : 12) : bad || (!legal && !amo && op!=7'h73) ? 2 :
         misaligned ? (store || (amo && inst[31:27]!=2) ? 6 : 4) : 0;
     exn_priv64 #(.ENABLED(PRIV)) priv_unit(
         .clk(clk),.rst(rst),.fire(issue || mfault),.pc(trap_pc),.inst(inst),.a(a),
-        .fault(fault_code),.fault_addr(mfault ? maddr : pf ? xpc+(split ? 64'd2 : 0) : addr),
+        .fault(fault_code),.fault_addr(store_error ? sb_addr : mfault ? maddr : pf ? xpc+(split ? 64'd2 : 0) : addr),
         .timer(timer),.mtip(mtip),.msip(msip),.meip(meip),.seip(seip),
         .retire(retire),.dual(dual),.priv(priv),.satp(satp),.status(status),
         .trap(trap),.trap_cause(trap_cause),.target(target),.redirect(sys_redirect),.value(csr_value));
@@ -199,7 +226,6 @@ module exn_pipe64 #(
     wire [63:0] resolved_pc=resolved_taken ? branch_pc : fallthrough;
     wire wrong=ex_hint[20] ? !resolved_taken || {xpc[63:21],ex_hint[19:0],1'b0}!=branch_pc :
                               resolved_taken;
-    wire control=jump || op==7'h63 || (two && second[6:0]==7'h63);
     // Train one cycle after resolution. A fence cancels pending training.
     reg train,train_taken,train_local;
     reg [15:1] train_pc;
@@ -221,22 +247,32 @@ module exn_pipe64 #(
     wire [63:0] redirect_pc=trap || sys_redirect ? target : resolved_pc;
     exn_div #(.XLEN(64)) divider(clk,rst,flush,start && divide && !dividing,
                                 div_a,div_b,f[1:0],div_done,quotient);
-    wire advance=!memory_wait && (!xv || execution_ready);
+    wire advance=!interlock && (!xv || execution_ready);
     assign fetch_valid=advance && !halted && !rst && !flush;
     always @(posedge clk) begin
         if(rst) begin
             pc<=RESET_PC; mul_ready<=0;
             halted<=0; cause<=0; dividing<=0;
             pdv<=0; idv<=0; xv<=0; mv<=0;
+            sb_mr<=0; sb_wb<=0;
             valid<=0; paired<=0; user_pipe<=0;
         end else begin
-            // Older results always drain, including during a divide or trap.
-            user_pipe[3:1]<=user_pipe[2:0];
-            if(issue) user_pipe[0]<=priv==0;
-            valid<={valid[1:0],mv && !memory_wait && !mfault};
-            paired<={paired[1:0],mpair};
-            commit<=wb; wb<=mr; mr<=mem;
-            if(!memory_wait) mv<=issue && !trap;
+            // Older results drain even if a younger request stalls. On
+            // a late write error the buffered store and both younger groups
+            // are still uncommitted. Suppress them before redirecting.
+            valid[2]<=valid[1] && !hold_wb && !store_error;
+            commit<=wb;
+            if(!hold_wb) begin
+                user_pipe[3:1]<=user_pipe[2:0];
+                if(issue) user_pipe[0]<=priv==0;
+                valid[1:0]<=store_error ? 2'b0 : {valid[0],mv && !memory_wait && !mfault};
+                paired<={paired[1:0],mpair};
+                wb<=mr; mr<=mem;
+                sb_wb<=sb_mr;
+                sb_mr<=store_push;
+                if(store_push) begin sb_pc<=mpc; sb_addr<=maddr; end
+            end
+            if(!memory_wait || store_error) mv<=issue && !trap;
             mul_ready<=start && multiply && !mul_ready;
             if(start && multiply && !mul_ready) begin
                 mul_a<={(f==1 || f==2) && a[63],a};

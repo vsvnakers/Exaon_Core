@@ -75,10 +75,20 @@ read_return:
     li s2,7
     la s4,bad_write
     la s5,write_return
+    # Neither the paired ALU nor younger groups may commit before B.
+    .option push
+    .option norvc
+    .balign 8
 bad_write:
     sd s6,0(s3)
+    addi s6,s6,1
+    addi s6,s6,2
+    addi s6,s6,4
     j fail
+    .option pop
 write_return:
+    li t1,42
+    bne s6,t1,fail
     li s2,2
     la s4,bad_csr
     la s5,csr_return
