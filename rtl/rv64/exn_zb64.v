@@ -27,7 +27,7 @@ module exn_zb64(
             assign reverse_bits[i]=src[63-i];
         end
     endgenerate
-    function [6:0] clz;
+    function automatic [6:0] clz;
         input [63:0] v;
         integer j;
         begin
@@ -40,7 +40,7 @@ module exn_zb64(
             if(v==0) clz=64;
         end
     endfunction
-    function [6:0] pop;
+    function automatic [6:0] pop;
         input [63:0] v;
         integer j;
         begin
