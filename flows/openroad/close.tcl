@@ -1,7 +1,7 @@
 set p /OpenROAD-flow-scripts/flow/platforms/nangate45
 read_liberty $p/lib/NangateOpenCellLibrary_typical.lib
 if {[file exists video]} {read_liberty $p/lib/fakeram45_1024x32.lib}
-if {[file exists ic-sram]} {read_liberty $p/lib/fakeram45_256x32.lib}
+if {[file exists ic-sram] || [file exists macros]} {read_liberty $p/lib/fakeram45_256x32.lib}
 read_db cts.odb
 read_sdc constraint.sdc
 source $p/setRC.tcl

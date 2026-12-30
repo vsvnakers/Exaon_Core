@@ -5,11 +5,19 @@ src=$PWD/flows/compare
 link=$PWD/tb/programs/link.ld
 cd build/compare
 profile=${1:-}
+abi=ilp32
+extra=()
 case "$profile" in
     "")    arch=rv32imc; images=images ;;
+    rv64)  arch=rv64imc; images=images-rv64; abi=lp64
+           # The upstream bare-metal port assumes pointers fit in ee_u32.
+           extra=(-mcmodel=medany -I"$images")
+           mkdir -p "$images"
+           sed 's/typedef ee_u32 *ee_ptr_int;/typedef uintptr_t ee_ptr_int;/' \
+             ../../third_party/coremark/barebones/core_portme.h >"$images/core_portme.h" ;;
     zb)    arch=rv32imc_zba_zbb; images=images-zb ;;
     gcc-tuned|clang-base|clang-tuned) arch=rv32imc; images=images-$profile ;;
-    *)     echo "Usage: bash flows/compare/programs.sh [zb|gcc-tuned|clang-base|clang-tuned]" >&2; exit 2 ;;
+    *)     echo "Usage: bash flows/compare/programs.sh [rv64|zb|gcc-tuned|clang-base|clang-tuned]" >&2; exit 2 ;;
 esac
 mkdir -p "$images"
 prefix=${RV_PREFIX:-$PWD/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-}
@@ -23,10 +31,10 @@ build() {
     local name=$1
     shift
     local gcc=${prefix}gcc
-    local common=(-std=gnu11 -O2 -march="$arch" -mabi=ilp32 -mstrict-align
+    local common=(-std=gnu11 -O2 -march="$arch" -mabi="$abi" ${extra[@]+"${extra[@]}"} -mstrict-align
                   -fno-strict-aliasing -ffunction-sections -fdata-sections)
     local linkargs=(-nostartfiles -Wl,--gc-sections,--no-relax -T "$link" "$src/start.S")
-    if [[ $profile == "" || $profile == zb ]]; then
+    if [[ $profile == "" || $profile == rv64 || $profile == zb ]]; then
         "$gcc" "${common[@]}" "${linkargs[@]}" "$src/port.c" "$@" -lm -lc -lgcc -o "$images/$name.elf"
     else
         # Freeze the GCC counter hooks. Clang otherwise emits an extra

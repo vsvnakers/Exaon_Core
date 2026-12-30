@@ -345,3 +345,7 @@ test-linux64:
 docker-test-linux64: rv64-sim-image
 	docker run --rm --network=none --mount "type=bind,src=$(CURDIR)/build/rv64/os,dst=/images,readonly" \
 		-e RV64_IMAGES=/images exaon-rv64:dev make test-linux64
+
+.PHONY: compare-rv64
+compare-rv64: compare-programs
+	RV_PREFIX="$(RV_PREFIX)" JOBS="$(or $(JOBS),5)" bash flows/rv64/perf/compare.sh

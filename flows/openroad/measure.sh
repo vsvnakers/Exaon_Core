@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the 4 or 8 KiB benchmark configuration through CTS in a pinned Linux container.
+# Run the selected benchmark configuration through CTS in a pinned Linux container.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 src=$PWD/flows/openroad
@@ -10,11 +10,12 @@ top=exn_axi4_top
 abc_options=
 case ${1:-} in
     "") define= ;;
+    cv64) top=cv; define=; abc_options="-script +strash;map" ;;
     rv64) top=exn_axi64; define=; abc_options="-script +strash;map" ;;
     video) top=exn_video; define=-DEXN_VIDEO_FAKERAM ;;
     ic-sram|l1-sram) define=; abc_options="-script +strash;map" ;;
     zb) define=-DEXN_ZBA_ZBB ;;
-    *) echo "Usage: bash flows/openroad/measure.sh [zb|video|rv64|ic-sram|l1-sram]" >&2; exit 2 ;;
+    *) echo "Usage: bash flows/openroad/measure.sh [zb|video|rv64|cv64|ic-sram|l1-sram]" >&2; exit 2 ;;
 esac
 if [[ ${VECTOR:-0} == 1 ]]; then
     [[ ${1:-} == l1-sram ]] || { echo "VECTOR=1 requires l1-sram" >&2; exit 2; }
@@ -25,12 +26,10 @@ bits=${L1_BITS:-7}
 case "$bits" in 7|8) ;; *) exit 2 ;; esac
 if [[ $top == exn_axi64 ]]; then
     test -s "$rtl/rv64/filelist.f"
-    default_period=10.0
 else
     test -s "$rtl/filelist.f"
-    default_period=5.0
 fi
-period=${CLOCK_NS:-$default_period}
+period=${CLOCK_NS:-5.0}
 [[ $period =~ ^[0-9]+([.][0-9]+)?$ && $period =~ [1-9] ]] || exit 2
 mkdir -p "$(dirname "$out")"
 # A new directory keeps a failed stage from picking up a stale checkpoint.
@@ -38,20 +37,51 @@ mkdir "$out"
 cp -R "$rtl" "$out/rtl"
 cp "$src/measure.tcl" "$out/"
 echo "Reports: $out"
-# Only rst_n on RV32 has a false path. RV64 rst is synchronous.
+# Keep the asynchronous rst_n exception on RV32 and CVA6. Exaon RV64 has synchronous rst.
 sed "s/set clk_period .*/set clk_period $period/" "$src/constraint.sdc" |
     awk -v top="$top" 'top != "exn_axi64" || !/^set_false_path/' > "$out/constraint.sdc"
-echo "$image $define L1_BITS=$bits TOP=$top CLOCK_NS=$period" >"$out/config.txt"
+config="L1_BITS=$bits"
 lib=/OpenROAD-flow-scripts/flow/platforms/nangate45/lib/NangateOpenCellLibrary_typical.lib
-if [[ $top == exn_axi64 ]]; then
-    # Four 512x32 logical banks, two macros per bank.
-    echo 7 > "$out/ic-sram"
-    touch "$out/dc-sram" "$out/rv64"
-    cp "$src/icache_bank.v" "$out/rtl/cache/exn_sram_bank.v"
+if [[ $top == cv ]]; then
+    config=L1_BYTES=8192
+    # Reuse the simulation wrapper. Replace only the three 1RW HPDcache
+    # primitives in the temporary copy, retaining bit and byte write enables.
+    OUT=$(cd "$out" && pwd)
+    source flows/rv64/perf/cva6.sh
+    cp -R "$CVA6_REPO_DIR" "$out/cva6"
+    cp flows/compare/cv.sv "$src/macro_bank.sv" "$out/"
+    python3 flows/rv64/perf/cv_map.py
+    touch "$out/cv64"
+    echo 24 >"$out/macros"
     cat > "$out/map.ys" <<YS
 read_liberty -lib ${lib%/*}/fakeram45_256x32.lib
-read_verilog $(xargs <"$out/rtl/rv64/filelist.f")
+plugin -i slang
+read_slang --top cv -GDATA_WIDTH=64 -GL1_BYTES=8192 -DSYNTHESIS --ignore-assertions -f cv.f macro_bank.sv cv.sv
 YS
+elif [[ $top == exn_axi64 ]]; then
+    touch "$out/rv64"
+    if grep -q exn_l1_64 "$out/rtl/rv64/filelist.f"; then
+        index=${RV64_L1_BITS:-10}
+        case "$index" in 9|10|11) ;; *) echo "RV64_L1_BITS must be 9, 10 or 11" >&2; exit 2 ;; esac
+        config=L1_BYTES=$((8 << index))
+        echo $((8 << (index - 8))) > "$out/macros"
+        cp "$src/rv64_bank.v" "$out/rtl/cache/exn_sram_bank.v"
+        cp "$src/macro_bank.sv" "$out/"
+        macro="-sv macro_bank.sv"
+    else
+        config=UNIFIED_BYTES=4096
+        echo 7 > "$out/ic-sram"
+        touch "$out/dc-sram"
+        cp "$src/icache_bank.v" "$out/rtl/cache/exn_sram_bank.v"
+        macro=
+    fi
+    cat > "$out/map.ys" <<YS
+read_liberty -lib ${lib%/*}/fakeram45_256x32.lib
+read_verilog $macro $(xargs <"$out/rtl/rv64/filelist.f")
+YS
+    if [[ -n $macro && ${index:-10} != 10 ]]; then
+        echo "chparam -set L1_BITS $index $top" >> "$out/map.ys"
+    fi
 elif [[ $top == exn_video ]]; then
     touch "$out/video"
     cat > "$out/map.ys" <<YS
@@ -75,6 +105,7 @@ read_verilog $define $(xargs <"$out/rtl/filelist.f")
 chparam -set ICACHE_INDEX_BITS $bits -set DCACHE_INDEX_BITS $bits -set ICACHE_BURST_ENABLE 1 exn_axi4_top
 YS
 fi
+echo "$image $define $config TOP=$top CLOCK_NS=$period" >"$out/config.txt"
 cat >> "$out/map.ys" <<YS
 hierarchy -check -top $top
 synth -top $top -flatten -noabc

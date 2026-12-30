@@ -1,5 +1,8 @@
 `include "axi_types.svh"
-module cv (
+module cv #(
+    parameter int unsigned DATA_WIDTH = 32,
+    parameter int unsigned L1_BYTES = 4096
+) (
     input logic clk, rst_n,
     output logic m_axi_awvalid, m_axi_wvalid, m_axi_bready, m_axi_arvalid, m_axi_rready, m_axi_wlast,
     input logic m_axi_awready, m_axi_wready, m_axi_bvalid, m_axi_arready, m_axi_rvalid, m_axi_rlast,
@@ -10,19 +13,30 @@ module cv (
     output logic [2:0] m_axi_awsize, m_axi_arsize,
     output logic [1:0] m_axi_awburst, m_axi_arburst,
     input logic [1:0] m_axi_bresp, m_axi_rresp,
-    output logic [31:0] m_axi_wdata,
-    output logic [3:0] m_axi_wstrb,
-    input logic [31:0] m_axi_rdata
+    output logic [DATA_WIDTH-1:0] m_axi_wdata,
+    output logic [DATA_WIDTH/8-1:0] m_axi_wstrb,
+    input logic [DATA_WIDTH-1:0] m_axi_rdata
 );
     function automatic config_pkg::cva6_user_cfg_t paired();
         config_pkg::cva6_user_cfg_t c;
         c = cva6_config_pkg::cva6_cfg;
-        c.IcacheByteSize = 4096;
-        c.DcacheByteSize = 4096;
+        c.IcacheByteSize = L1_BYTES;
+        c.DcacheByteSize = L1_BYTES;
         c.IcacheSetAssoc = 2;
         c.DcacheSetAssoc = 2;
-        c.AxiDataWidth = 32;
-        c.CacheWritePolicy = config_pkg::CACHE_WB;
+        c.AxiDataWidth = DATA_WIDTH;
+        if (DATA_WIDTH == 64) begin
+            c.FpgaEn = 0;
+            c.RVF = 0;
+            c.RVD = 0;
+            c.RVB = 0;
+            c.ZKN = 0;
+            c.RVZCB = 0;
+            c.RVZiCond = 0;
+            c.RVZiCbom = 0;
+            c.CvxifEn = 0;
+        end
+        c.CacheWritePolicy = DATA_WIDTH == 64 ? config_pkg::CACHE_WT : config_pkg::CACHE_WB;
         return c;
     endfunction
     localparam config_pkg::cva6_cfg_t cfg = build_config_pkg::build_config(paired());
@@ -36,7 +50,7 @@ module cv (
     req_t q;
     rsp_t r;
     cva6_example_axi #(.CVA6Cfg(cfg)) dut(
-        .clk_i(clk), .rst_ni(rst_n), .boot_addr_i(32'h80000000),
+        .clk_i(clk), .rst_ni(rst_n), .boot_addr_i(cfg.XLEN'(32'h80000000)),
         .hart_id_i('0), .irq_i('0), .ipi_i('0), .time_irq_i('0),
         .debug_req_i('0), .rvfi_probes_o(), .cvxif_req_o(), .cvxif_resp_i('0),
         .noc_req_o(q), .noc_resp_i(r), .dcls_alarm_o()

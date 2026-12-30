@@ -1,6 +1,6 @@
 // Same single-outstanding AXI RAM for both cores. Address accepted on edge n,
 // first beat on n+1, then one beat/cycle. Independent read and write channels.
-#ifdef CVA6
+#if defined(CVA6) || defined(EX64)
 #include "Vcv.h"
 using Core = Vcv;
 #else
@@ -8,17 +8,20 @@ using Core = Vcv;
 using Core = Vexn_axi4_top;
 #endif
 #include <cstdio>
+#include <type_traits>
 #include <cstdlib>
 #include <cstdint>
 #include <vector>
 #include <fstream>
 
+using Beat = std::conditional_t<sizeof(Core::m_axi_wdata)==8,uint64_t,uint32_t>;
+constexpr unsigned bytes = sizeof(Beat);
 constexpr uint32_t base = 0x80000000, io = 0x40000000;
 struct Burst {
     uint32_t addr = 0;
     int beats = 0, id = 0, step = 0;
     void start(uint64_t a, int len, int size, int burst, int tag) {
-        if (size > 2 || (len && burst != 1) || a > UINT32_MAX) {
+        if (size > (bytes==8 ? 3 : 2) || (len && burst != 1) || a > UINT32_MAX) {
             fprintf(stderr,"Unsupported AXI burst %llx len=%d size=%d burst=%d\n",
                     (unsigned long long)a,len,size,burst);
             exit(2);
@@ -37,19 +40,20 @@ int main(int argc,char **argv) {
     int first_beat = 0;
     Verilated::commandArgs(argc,argv);
     Core d;
-    std::vector<uint32_t> ram(1024*1024);
+    std::vector<Beat> ram(4*1024*1024/bytes);
     std::ifstream in(argv[1],std::ios::binary);
-    in.read(reinterpret_cast<char*>(ram.data()),ram.size()*4);
+    in.read(reinterpret_cast<char*>(ram.data()),ram.size()*bytes);
     if (!in.eof() || !in.gcount()) return 2;
     Burst rd,wr;
     bool b=false, done=false;
-    uint32_t result[8]={}, data=0;
+    uint32_t result[8]={};
+    Beat data=0;
     unsigned reads=0,writes=0;
     d.m_axi_rresp=d.m_axi_bresp=0;
-#ifndef CVA6
+#if !defined(CVA6) && !defined(EX64)
     d.uart_rx_valid=d.uart_rx_data=0;
 #endif
-    for(int t=-10;t<50000000 && !Verilated::gotFinish();++t) {
+    for(int t=-10;t<(bytes==8 ? 300000000 : 50000000) && !Verilated::gotFinish();++t) {
         d.clk=0; d.rst_n=t>=0;
         d.m_axi_arready=!rd.beats;
         d.m_axi_rvalid=rd.beats!=0 && t>=first_beat;
@@ -75,13 +79,16 @@ int main(int argc,char **argv) {
             }
             if(d.m_axi_wvalid && d.m_axi_wready) {
                 if((wr.beats==1)!=bool(d.m_axi_wlast)) return 3;
-                if(wr.addr>=io && wr.addr<io+32 && d.m_axi_wstrb==15) {
-                    result[(wr.addr-io)/4]=d.m_axi_wdata;
-                    done=wr.addr==io;
+                if(wr.addr>=io && wr.addr<io+32) {
+                    unsigned off=(wr.addr-io) & ~(bytes-1);
+                    if (d.m_axi_wstrb==0xf0 && bytes==8) off+=4;
+                    else if (d.m_axi_wstrb!=15) return 4;
+                    result[off/4]=d.m_axi_wdata >> (8*(off%bytes));
+                    done=off==0;
                 } else {
-                    auto &word=ram.at((wr.addr-base)/4);
-                    for(int i=0;i<4;++i) if(d.m_axi_wstrb>>i&1) {
-                        uint32_t mask=255u<<(8*i);
+                    auto &word=ram.at((wr.addr-base)/bytes);
+                    for(unsigned i=0;i<bytes;++i) if(d.m_axi_wstrb>>i&1) {
+                        Beat mask=Beat(255)<<(8*i);
                         word=(word&~mask)|(d.m_axi_wdata&mask);
                     }
                 }
@@ -89,7 +96,7 @@ int main(int argc,char **argv) {
                 b=!wr.beats;
             }
             if(rd.beats && (!d.m_axi_rvalid || d.m_axi_rready))
-                data=ram.at((rd.addr-base)/4);
+                data=ram.at((rd.addr-base)/bytes);
         }
         d.clk=1; d.eval();
         if(done) {

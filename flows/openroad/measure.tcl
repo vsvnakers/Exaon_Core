@@ -21,6 +21,12 @@ if {[file exists ic-sram]} {
     if {[file exists dc-sram]} {set banks [expr {2*$banks}]}
     read_liberty $p/lib/fakeram45_256x32.lib
 }
+if {[file exists macros]} {
+    set f [open macros r]
+    set banks [gets $f]
+    close $f
+    read_liberty $p/lib/fakeram45_256x32.lib
+}
 if {$video} {read_liberty $p/lib/fakeram45_1024x32.lib}
 if {$::env(STAGE) eq "floorplan"} {
     read_lef $p/lef/NangateOpenCellLibrary.tech.lef
@@ -29,7 +35,15 @@ if {$::env(STAGE) eq "floorplan"} {
     if {$video} {read_lef $p/lef/fakeram45_1024x32.lef}
     if {$banks} {read_lef $p/lef/fakeram45_256x32.lef}
     read_verilog mapped.v
-    if {[file exists rv64]} {link_design exn_axi64} elseif {$video} {link_design exn_video} else {link_design exn_axi4_top}
+    if {[file exists cv64]} {
+        link_design cv
+    } elseif {[file exists rv64]} {
+        link_design exn_axi64
+    } elseif {$video} {
+        link_design exn_video
+    } else {
+        link_design exn_axi4_top
+    }
     read_sdc constraint.sdc
     set site FreePDK45_38x28_10R_NP_162NW_34O
     if {$video} {
@@ -45,6 +59,10 @@ if {$::env(STAGE) eq "floorplan"} {
             set xy [list [expr {16+106*$i}] 20]
             if {[file exists dc-sram]} {
                 set xy [list [expr {16+130*($i%4)}] [expr {20+120*($i/4)}]]
+            }
+            if {[file exists macros]} {
+                set cols [expr {int(ceil(sqrt($banks)))}]
+                set xy [list [expr {18+103*($i%$cols)}] [expr {18+94*($i/$cols)}]]
             }
             place_macro -macro_name [$inst getName] -location $xy
             incr i

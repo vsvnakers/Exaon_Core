@@ -8,8 +8,9 @@ period=${3:?Provide a positive clock period in ns}
 [[ "$period" =~ ^[0-9]+([.][0-9]+)?$ ]] && awk -v p="$period" 'BEGIN {exit !(p>0)}' || exit 2
 test -s "$from/cts.odb"
 mkdir "$out"
-cp "$from"/{config.txt,cts.odb} "$out/"
-for flag in ic-sram dc-sram video; do
+cp "$from/cts.odb" "$out/"
+sed -E 's/ CLOCK_NS=[^ ]+//g' "$from/config.txt" | sed "s/$/ CLOCK_NS=$period/" >"$out/config.txt"
+for flag in ic-sram dc-sram video macros rv64 cv64; do
     if [[ -f "$from/$flag" ]]; then cp "$from/$flag" "$out/"; fi
 done
 grep -q '^set clk_period ' "$from/constraint.sdc"
