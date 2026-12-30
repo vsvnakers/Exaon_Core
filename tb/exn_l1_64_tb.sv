@@ -22,19 +22,19 @@ module exn_l1_64_tb #(parameter BITS=10);
     endtask
     task install;
         input [63:0] base;
-        input [1:0] start;
+        input [2:0] start;
         input integer beats;
         integer i;
-        reg [1:0] off;
+        reg [2:0] off;
         begin
             check(base,0);
             way=selected;
             fill=1;
             for(i=0;i<beats;i=i+1) begin
                 off=start+i;
-                addr={base[63:5],off};
+                addr={base[63:6],off};
                 data={addr,3'b0};
-                last=i==3;
+                last=i==7;
                 tick;
             end
             fill=0; last=0;
@@ -43,15 +43,15 @@ module exn_l1_64_tb #(parameter BITS=10);
     integer j;
     initial begin
         tick; clear=0;
-        install(A,3,4); install(B,1,4);
-        for(j=0;j<4;j=j+1) begin
+        install(A,7,8); install(B,1,8);
+        for(j=0;j<8;j=j+1) begin
             check(B+j*8,1); check(A+j*8,1);
         end
         // A was most recent. Even an interrupted replacement of B
         // must not publish a partly overwritten line under either tag.
         install(C,2,2);
         check(A,1); check(B,0); check(C+16,0);
-        install(C,2,4); check(C+8,1); check(A+24,1);
+        install(C,2,8); check(C+8,1); check(A+24,1);
         clear=1; tick; clear=0;
         check(A,0); check(C,0);
         $display("PASS L1 bits=%0d two-way conflict, tags, abort and clear",BITS);

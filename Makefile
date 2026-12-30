@@ -12,7 +12,12 @@ include scripts/riscv.mk
 .PHONY: all doctor lint test-muldiv test-core sim-linux dtb firmware sim-rustsbi \
         test wave synth openroad-preflight openroad zebu-lint zebu cocotb clean
 
-all: test
+# Prefer the local RV64 toolchain. macOS often lacks QEMU user mode.
+ifeq ($(strip $(QEMU64)$(shell command -v qemu-riscv64)),)
+all: docker-rv64
+else
+all: test-rv64-main
+endif
 
 doctor:
 	@VERILATOR="$(VERILATOR)" YOSYS="$(YOSYS)" OBJCOPY="$(OBJCOPY)" ISA_ARCH="$(ISA_ARCH)" bash scripts/check_env.sh $(RVCC)
@@ -323,7 +328,9 @@ test-int8-soc: dma-boot
 	$(OBJCOPY) -O binary build/soc/int8.elf build/soc/int8.bin
 	python3 flows/int8/check_soc.py
 
-.PHONY: test-rv64 docker-rv64 test-rv64-system linux64-image test-linux64 docker-test-linux64 rv64-sim-image
+.PHONY: test-rv64-main docker-rv64-gc test-rv64 docker-rv64 test-rv64-system linux64-image test-linux64 docker-test-linux64 rv64-sim-image
+test-rv64-main: test-rv64 test-rv64-system test-rv64-cache
+
 test-rv64:
 	TOOLCHAIN="$(TOOLCHAIN)" LLVM_BIN="$(LLVM_BIN)" RV_PREFIX="$(RV_PREFIX)" VERILATOR="$(VERILATOR)" bash flows/rv64/test.sh
 
@@ -331,7 +338,7 @@ rv64-sim-image:
 	docker build -f flows/int8/Dockerfile -t exaon-rv64:dev .
 
 docker-rv64: rv64-sim-image
-	docker run --rm --network=none exaon-rv64:dev make test-rv64 test-rv64-system
+	docker run --rm --network=none exaon-rv64:dev make test-rv64-main
 
 test-rv64-system:
 	TOOLCHAIN="$(TOOLCHAIN)" LLVM_BIN="$(LLVM_BIN)" RV_PREFIX="$(RV_PREFIX)" VERILATOR="$(VERILATOR)" bash flows/rv64/system.sh
@@ -342,8 +349,14 @@ linux64-image:
 test-linux64:
 	VERILATOR="$(VERILATOR)" bash flows/rv64/boot.sh
 
+RV64_GC ?= 0
+RV64_BYPASS ?= 0
+RV64_CVFPU = --mount "type=bind,src=$(CURDIR)/third_party/cva6,dst=/exaon/third_party/cva6,readonly"
+RV64_OS_DIR = $(CURDIR)/build/rv64/os$(if $(filter 1,$(RV64_GC)),-gc)
+
 docker-test-linux64: rv64-sim-image
-	docker run --rm --network=none --mount "type=bind,src=$(CURDIR)/build/rv64/os,dst=/images,readonly" \
+	docker run --rm --network=none --mount "type=bind,src=$(RV64_OS_DIR),dst=/images,readonly" \
+		-e RV64_GC=$(RV64_GC) -e RV64_BYPASS=$(RV64_BYPASS) $(if $(filter 1,$(RV64_GC)),$(RV64_CVFPU)) \
 		-e RV64_IMAGES=/images exaon-rv64:dev make test-linux64
 
 .PHONY: compare-rv64
@@ -355,4 +368,22 @@ test-rv64-gc:
 	TOOLCHAIN="$(TOOLCHAIN)" LLVM_BIN="$(LLVM_BIN)" RV_PREFIX="$(RV_PREFIX)" bash flows/rv64/gc.sh
 
 test-rv64-act: test-rv64-gc
-	JOBS="$(or $(JOBS),5)" python3 flows/rv64/act.py $(ACT_ARGS)
+	RV_PREFIX="$(RV_PREFIX)" JOBS="$(or $(JOBS),5)" python3 flows/rv64/act.py $(ACT_ARGS)
+
+.PHONY: test-rv64-cache
+test-rv64-cache:
+	mkdir -p build/rv64/cache
+	$(VERILATOR) --lint-only -Wall --top-module exn_cluster64 -f rtl/rv64/filelist.f -f rtl/rv64/cluster.f
+	iverilog -g2012 -s exn_outer64_tb -o build/rv64/cache/outer rtl/rv64/exn_outer64.sv tb/exn_outer64_tb.sv
+	vvp build/rv64/cache/outer
+	iverilog -g2012 -s exn_outer64_random_tb -o build/rv64/cache/random rtl/rv64/exn_outer64.sv tb/exn_outer64_random_tb.sv
+	vvp build/rv64/cache/random
+
+docker-rv64-gc: rv64-sim-image
+	docker run --rm --network=none $(RV64_CVFPU) \
+		exaon-rv64:dev make test-rv64-gc
+
+.PHONY: bench-rv64-cache
+bench-rv64-cache:
+	for variant in new nostream cluster; do bash flows/rv64/perf/build.sh $$variant || exit 1; done
+	RV_PREFIX="$(RV_PREFIX)" python3 flows/rv64/perf/working_set.py

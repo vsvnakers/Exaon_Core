@@ -10,4 +10,5 @@ COPY rtl rtl
 COPY scripts scripts
 COPY flows flows
 COPY tb tb
+COPY sw/linux/rv64/polynomial.c sw/linux/rv64/
 CMD ["make","test-int8","test-zve","NPROC=4"]

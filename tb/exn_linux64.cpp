@@ -4,6 +4,7 @@
 #include <cinttypes>
 #include <cstdlib>
 #include <cstdint>
+#include <deque>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -57,6 +58,9 @@ int main(int argc,char**argv) {
     uint64_t wa=0,wd=0;
     unsigned st=0;
     bool aw=false,w=false;
+    struct Pending { uint64_t addr, data; unsigned strb; };
+    std::deque<Pending> pending;
+    unsigned deepest=0, forwarded=0;
     d.rst=1; d.clk=0; d.eval();
     for(uint64_t n=0;n<(directed ? 100000 : 1500000000);n++) {
         d.rst=n<4;
@@ -69,22 +73,50 @@ int main(int argc,char**argv) {
         const auto *r=d.rootp;
         const auto state=r->exn_soc64__DOT__core__DOT__state;
         const auto fast=r->exn_soc64__DOT__core__DOT__fast_load;
-        const auto pa=fast && state==0 ? r->exn_soc64__DOT__core__DOT__cpu__DOT__maddr :
+        const auto bypass=r->exn_soc64__DOT__core__DOT__bypass;
+        const auto ma=r->exn_soc64__DOT__core__DOT__cpu__DOT__maddr;
+        const auto pa=fast && (state==0 || bypass) ? r->exn_soc64__DOT__core__DOT__cpu__DOT__maddr :
                                         r->exn_soc64__DOT__core__DOT__pa;
         const bool complete=state==10 || r->exn_soc64__DOT__core__DOT__critical;
         if(memory(pa) && (fast || state==7 || (complete && r->exn_soc64__DOT__core__DOT__is_data &&
            !r->exn_soc64__DOT__core__DOT__write_req && !r->exn_soc64__DOT__core__DOT__failed))) {
             auto got=fast ? r->exn_soc64__DOT__core__DOT__words :
                      state==7 ? r->exn_soc64__DOT__core__DOT__beat : r->exn_soc64__DOT__core__DOT__answer;
-            if(got!=read64(pa)) {
+            uint64_t expected=read64(pa), mask=~0ull;
+            if(bypass) {
+                ++forwarded;
+                unsigned nbytes=1u<<r->exn_soc64__DOT__core__DOT__size;
+                mask=(~0ull>>(64-8*nbytes))<<(8*(ma&7));
+                uint64_t known=0;
+                for(auto entry:pending) if((entry.addr>>3)==(ma>>3)) {
+                    for(int i=0;i<8;i++) if(entry.strb>>i&1) {
+                        auto m=255ull<<(8*i);
+                        known|=m;
+                        expected=(expected&~m)|(entry.data&m);
+                    }
+                }
+                if((known&mask)!=mask) return 14;
+            }
+            if((got^expected)&mask) {
                 fprintf(stderr,"cache mismatch %" PRIx64 " expected %" PRIx64 " got %" PRIx64 "\n",
-                        uint64_t(pa),read64(pa),uint64_t(got));
+                        uint64_t(pa),expected,uint64_t(got));
                 return 3;
             }
         }
+        if(r->exn_soc64__DOT__core__DOT__store_done) {
+            if(pending.empty() || wa!=(pending.front().addr&~7ull) ||
+               wd!=pending.front().data || st!=pending.front().strb) return 15;
+            pending.pop_front();
+            if(r->exn_soc64__DOT__core__DOT__store_error) pending.clear();
+        }
+        if(r->exn_soc64__DOT__core__DOT__store_push) {
+            pending.push_back({ma,r->exn_soc64__DOT__core__DOT__dw,r->exn_soc64__DOT__core__DOT__ds});
+            if(pending.size()>4) return 16;
+            if(pending.size()>deepest) deepest=pending.size();
+        }
         bool rr=d.rready && d.rvalid, br=d.bready && d.bvalid;
         bool ar=d.arready && d.arvalid;
-        bool wrap=d.arlen==3 && d.arburst==2 && d.arsize==3 && !(d.araddr&7) && d.araddr>=0x80000000;
+        bool wrap=d.arlen==7 && d.arburst==2 && d.arsize==3 && !(d.araddr&7) && d.araddr>=0x80000000;
         if (ar && (d.arid || d.arsize>3 || (!wrap && (d.arlen || d.arburst!=1)))) return 5;
         if (d.awvalid && (d.awid || d.awlen || d.awsize>3 || d.awburst!=1)) return 6;
         if (d.wvalid && !d.wlast) return 7;
@@ -99,7 +131,7 @@ int main(int argc,char**argv) {
         }
         uint64_t addr=d.araddr;
         if(directed && ar && wrap && !(d.arprot&4)) {
-            poison=!damaged && (addr&0xfff)==0x618;
+            poison=!damaged && (addr&0xfff)==0x638;
             if(damaged && (addr&0xfff)==0x600) retried=true;
         }
         if(d.awready && d.awvalid) { wa=d.awaddr; aw=true; }
@@ -111,13 +143,13 @@ int main(int argc,char**argv) {
         if(write_wait && !--write_wait) d.bvalid=1;
         if(ar) {
             reads++;
-            left=wrap ? 4 : 1;
+            left=wrap ? 8 : 1;
             next=addr;
         }
         if(ar || (rr && left)) {
             d.rdata=read64(next & ~7ULL);
             bool error=!memory(next) && !(next>=0x1000 && next<0x2000);
-            next=(next & ~31ULL) | ((next+8)&31);
+            next=(next & ~63ULL) | ((next+8)&63);
             --left;
             d.rresp=error && fault==0 ? 3 : 0;
             d.rid=error && fault==1;
@@ -127,7 +159,7 @@ int main(int argc,char**argv) {
                 d.rlast=left!=0;
                 left=0;
             }
-            if(poison && left==2) {
+            if(poison && left==6) {
                 d.rdata=~d.rdata;
                 d.rresp=2;
                 damaged=true;
@@ -158,6 +190,8 @@ int main(int argc,char**argv) {
         if(directed && logbuf.find("RV64 SYSTEM PASS")!=std::string::npos) {
             printf(" cycles=%llu retired=%llu pairs=%llu\n", (unsigned long long)n,
                    (unsigned long long)retired,(unsigned long long)pairs);
+            printf("store queue peak=%u forwarded=%u\n",deepest,forwarded);
+            if(fault==2 && (deepest!=4 || !forwarded)) return 17;
             if(!damaged || !retried) {
                 fprintf(stderr,"missing tail fault or line retry\n");
                 return 13;
@@ -171,6 +205,9 @@ int main(int argc,char**argv) {
         if(!directed && users && pairs && n%65536==0 &&
            logbuf.find("Run /init as init process")!=std::string::npos &&
            logbuf.find("Exaon Buildroot RV64")!=std::string::npos &&
+#ifdef EXN_LP64D
+           logbuf.find("EXAON LP64D PASS")!=std::string::npos &&
+#endif
            logbuf.find("EXAON RV64 USERSPACE PASS")!=std::string::npos) {
             printf("axi_reads=%" PRIu64 " axi_writes=%" PRIu64 "\n",reads,writes);
             printf("cycles=%llu retired=%llu pairs=%llu user_commits=%llu\n",

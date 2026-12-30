@@ -23,7 +23,7 @@ module exn_fetch64_tb #(parameter PREFETCH=1);
     wire [63:0] refill=bytes8(address)^{4{epoch}};
     // Randomly delay each beat of a four-beat wrapping refill. There
     // is only one outstanding burst, even after a killed prediction.
-    reg [1:0] remaining=0;
+    reg [2:0] remaining=0;
     reg [63:3] next_line,sampled;
     reg victim=0,send=0;
     wire [63:3] line_addr=remaining!=0 ? next_line : address[63:3];
@@ -84,7 +84,7 @@ module exn_fetch64_tb #(parameter PREFETCH=1);
             #1 sampled=line_addr; #1 clk=1; #2 clk=0;
             if(redirect) remaining=0;
             else if(send || (complete && !unmapped(address))) begin
-                next_line={sampled[63:5],sampled[4:3]+2'd1};
+                next_line={sampled[63:6],sampled[5:3]+3'd1};
                 remaining=remaining-1'b1;
                 if(remaining==0) victim=!victim;
             end

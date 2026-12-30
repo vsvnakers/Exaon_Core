@@ -106,8 +106,8 @@ mmio_return:
     la s5,write_return
     # Neither the paired ALU nor younger groups may commit before B.
     .option push
-    .option norvc
     .balign 8
+    .option norvc
 bad_write:
     sd s6,0(s3)
     addi s6,s6,1
@@ -131,8 +131,8 @@ csr_return:
     la s5,tail_return
     li s6,0
     .option push
-    .option norvc
     .balign 8
+    .option norvc
     addi s6,s6,1
 bad_tail:
     .word 0x0200101b
@@ -140,7 +140,9 @@ bad_tail:
 tail_return:
     li t0,1
     bne t0,s6,fail
+    .option rvc
     .balign 8
+    .option norvc
     addi s6,s6,1
     beq zero,zero,branch_target
     j fail
@@ -148,9 +150,47 @@ branch_target:
     .option pop
     li t0,2
     bne t0,s6,fail
+    # Merge queued stores, preferring younger bytes. A late error on
+    # the second store must suppress every younger external write.
+    la s0,cell
+    li t0,0x1234
+    li t1,0x56
+    .balign 64
+    sd t0,96(s0)
+    sb t1,97(s0)
+    ld t2,96(s0)
+    li t3,0x5634
+    bne t2,t3,fail
+    li s2,7
+    li s3,0x180000008
+    la s4,bad_queued
+    la s5,after_queue
+    # Warm the fetch line with a valid batch before injecting an error.
+    mv t5,s3
+    addi s3,s0,128
+    .balign 64
+batch:
+    sd t0,104(s0)
+bad_queued:
+    sd t0,0(s3)
+    sd t0,112(s0)
+    sd t0,120(s0)
+    fence
+    beq t5,s3,fail
+    sd zero,112(s0)
+    sd zero,120(s0)
+    fence
+    mv s3,t5
+    j batch
+after_queue:
+    ld t1,104(s0)
+    bne t1,t0,fail
+    ld t1,112(s0)
+    bnez t1,fail
+    ld t1,120(s0)
+    bnez t1,fail
     la t0,fail
     csrw mtvec,t0
-    la s0,cell
     li t0,7
     sd t0,0(s0)
     # B can be delayed beyond the divider completion pulse.
@@ -187,12 +227,12 @@ branch_target:
     sd t1,0(s0)
     sc.d t2,zero,(s0)
     beqz t2,fail
-    # Start a WRAP at beat three. The bench poisons the following
+    # Start a WRAP at beat seven. The bench poisons the following
     # (wrapped) beat once. It must be refetched, never exposed as a hit.
     addi t0,s0,0x600
     li t1,0x12345
     sd t1,0(t0)
-    ld t2,24(t0)
+    ld t2,56(t0)
     bnez t2,fail
     ld t3,0(t0)
     bne t1,t3,fail

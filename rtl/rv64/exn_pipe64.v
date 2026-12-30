@@ -2,7 +2,7 @@
 // starts at pc. A redirect cancels any outstanding speculative fetch.
 module exn_pipe64 #(
     parameter [63:0] RESET_PC=64'h80000000,
-    parameter PRIV=0, PREDICT=1
+    parameter PRIV=0, PREDICT=1, LOAD_BYPASS=0
 )(
     input clk,rst,
     output fetch_valid,fetch_redirect,fetch_hint,
@@ -20,6 +20,9 @@ module exn_pipe64 #(
     input data_ready,data_fault,data_access,
     input [63:0] data_rdata,fast_data,
     input fast_load,store_push,store_done,store_error,
+    output [63:0] store_pc,
+    input [63:0] sb_pc,sb_addr,
+    output sb_accept,sb_commit,
     output [5:0] atomic_op,
     output reg halted,
     output reg [3:0] cause,
@@ -130,7 +133,7 @@ module exn_pipe64 #(
             endcase
         end
     endfunction
-    // Keep the synchronous SRAM output off the same-cycle EX ALU path.
+    // Default: keep synchronous SRAM off the same-cycle EX ALU path.
     // Dependent consumers forward the aligned hit from MR one cycle later.
     wire [63:0] loaded=extend_load(data_rdata,maddr[2:0],mf);
     wire [63:0] result=(mload || mamo) ? loaded : mvalue;
@@ -155,7 +158,7 @@ module exn_pipe64 #(
                 if(valid[1] && wb[69] && wb[68:64]==r) forward=wb[63:0];
                 if(valid[0] && mr[139] && mr[138:134]==r) forward=mr[133:70];
                 if(valid[0] && mr[69] && mr[68:64]==r) forward=mr[63:0];
-                if(mv && mem[139] && mem[138:134]==r) forward=result;
+                if(mv && mem[139] && mem[138:134]==r) forward=LOAD_BYPASS ? mem[133:70] : result;
                 if(mv && mem[69] && mem[68:64]==r) forward=mem[63:0];
             end
         end
@@ -193,22 +196,29 @@ module exn_pipe64 #(
     wire [63:0] fp_addr=a+{{52{inst[31]}},inst[31:25],fp_store ? inst[11:7] : inst[24:20]};
     wire [63:0] addr=amo ? a : (fp_load || fp_store) ? fp_addr : alu;
     wire misaligned=(load || store || amo) && |(addr[2:0] & ((3'd1<<f[1:0])-1'b1));
-    // The single buffered write owns its commit slot until B. Only
-    // side-effect-free younger groups may enter MEM/MR in the meantime.
+    // WB may wait for a precise B. Pure M-mode stores can spill past
+    // a full MR without another set of GPR bypass ports. Reinsert those
+    // groups in order before allowing any younger group to advance.
     reg sb_mr,sb_wb;
-    reg [63:0] sb_pc,sb_addr;
+    reg [1:0] spill;
     wire hold_wb=sb_wb && !store_done;
-    wire memory_wait=(data_valid && !data_ready) || hold_wb;
+    assign store_pc=mpc;
+    assign sb_commit=sb_wb;
+    assign sb_accept=hold_wb ? !mpair && spill!=3 : spill==0;
+    wire memory_wait=(data_valid && !data_ready) || (hold_wb ? !store_push : spill!=0);
     wire [4:0] dest=mi[11:7];
-    wire load_use=fast_load && mw && xv && dest!=0 &&
+    // Store data is only consumed in MEM. Capture a matching load
+    // directly without extending the hit path through the address ALU.
+    wire load_to_store=fast_load && mw && dest!=0 && op==7'h23 && inst[24:20]==dest;
+    wire load_use=!LOAD_BYPASS && fast_load && mw && xv && dest!=0 &&
         ((op!=7'h37 && op!=7'h17 && op!=7'h6f && inst[19:15]==dest) ||
-         ((op==7'h23 || op==7'h33 || op==7'h3b || op==7'h63 || op==7'h2f) && inst[24:20]==dest) ||
+         ((op==7'h33 || op==7'h3b || op==7'h63 || op==7'h2f) && inst[24:20]==dest) ||
          (two && ((second[6:0]!=7'h37 && second[6:0]!=7'h17 && second[19:15]==dest) ||
                   ((second[6:0]==7'h33 || second[6:0]==7'h3b || second[6:0]==7'h63) && second[24:20]==dest))));
     wire trap,sys_redirect;
     wire control=jump || op==7'h63 || (two && second[6:0]==7'h63);
-    wire defer=xv && (store_push || sb_mr) &&
-               (trap || control || fp || divide || op==7'h73 || op==7'h0f || (two && !legal2));
+    wire defer=xv && (store_push || sb_mr || hold_wb || spill!=0) &&
+               (trap || jump || fp || divide || op==7'h73 || op==7'h0f || (two && !legal2));
     // instret is sampled before the CSR itself retires, after all older groups.
     wire count_wait=xv && op==7'h73 && (inst[31:20]==12'hb02 || inst[31:20]==12'hc02)
                     && (mv || |valid);
@@ -272,7 +282,7 @@ module exn_pipe64 #(
     exn_ftq64 ftq(.clk(clk),.rst(rst),.clear(invalidate || translation_flush),
         .pc(pc[15:1]),.accept(fetch_valid && fetch_ready),.taken(predict),
         .target(predicted_low),.ex_hint(ex_hint),.issue(issue),.trap(trap),.flush(flush),
-        .mem_fault(mfault),.store_push(store_push),.store_error(store_error),.retire(retire),
+        .mem_fault(mfault),.store_push(store_push),.store_done(store_done),.store_error(store_error),.retire(retire),
         .control(control && !replay_tail),.conditional(control && !jump && !replay_tail),
         .call(jump && link_rd),.pop(pop),.link(pc1[20:1]),
         .direction(resolved_taken),.local_target(branch_pc[63:21]==xpc[63:21]),
@@ -289,11 +299,11 @@ module exn_pipe64 #(
             pc<=RESET_PC; mul_ready<=0;
             halted<=0; cause<=0; dividing<=0;
             pdv<=0; idv<=0; xv<=0; mv<=0;
-            sb_mr<=0; sb_wb<=0;
+            sb_mr<=0; sb_wb<=0; spill<=0;
             valid<=0; paired<=0; user_pipe<=0;
         end else begin
             // Older results drain even if a younger request stalls. On
-            // a late write error the buffered store and both younger groups
+            // a late write error the buffered store and all younger groups
             // are still uncommitted. Suppress them before redirecting.
             valid[2]<=valid[1] && !hold_wb && !store_error;
             commit<=wb;
@@ -305,8 +315,13 @@ module exn_pipe64 #(
                 wb<=mr; mr<=mem;
                 sb_wb<=sb_mr;
                 sb_mr<=store_push;
-                if(store_push) begin sb_pc<=mpc; sb_addr<=maddr; end
-            end
+                if(store_error) begin
+                    spill<=0; sb_mr<=0; sb_wb<=0;
+                end else if(spill!=0) begin
+                    spill<=spill-1'b1;
+                    sb_mr<=1; valid[0]<=1; mr<=0; paired[0]<=0; user_pipe[1]<=0;
+                end
+            end else if(store_push) spill<=spill+1'b1;
             if(!memory_wait || store_error) mv<=issue && !trap;
             mul_ready<=start && multiply && !mul_ready;
             if(start && multiply && !mul_ready) begin
@@ -321,7 +336,7 @@ module exn_pipe64 #(
             end
             if(start && divide) dividing<=!div_done;
             if(issue) begin
-                mpc<=xpc; mi<=inst; maddr<=addr; msrc<=fp_store ? fp_src : b;
+                mpc<=xpc; mi<=inst; maddr<=addr; msrc<=load_to_store ? hit_result : fp_store ? fp_src : b;
                 mload<=load; mstore<=store; mamo<=amo;
                 mw<=writes || amo || (op==7'h73 && f!=0);
                 mvalue<=fp_op ? fp_value : jump ? pc1 : op==7'h73 ? csr_value :

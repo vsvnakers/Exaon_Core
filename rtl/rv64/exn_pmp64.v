@@ -14,7 +14,7 @@ module exn_pmp64(
 );
     reg [7:0] cfg[0:15];
     // Preserve G-1 when software switches between TOR and NAPOT.
-    reg [53:9] addr[0:15];
+    reg [44:0] addr[0:15];
     wire [127:0] packed_cfg;
     wire [15:0] lock,match,grant;
     wire [3:0] idx=csr[3:0];
@@ -23,7 +23,7 @@ module exn_pmp64(
     assign known=is_cfg || is_addr;
     assign locked=|lock;
     assign value=is_cfg ? (csr[1] ? packed_cfg[127:64] : packed_cfg[63:0]) :
-        {10'b0,addr[idx][53:10],addr[idx][9] && cfg[idx][4],{9{cfg[idx][4]}}};
+        {10'b0,addr[idx][44:1],addr[idx][0] && cfg[idx][4],{9{cfg[idx][4]}}};
     genvar i;
     generate for(i=0;i<16;i=i+1) begin : entry
         /* verilator lint_off UNUSEDSIGNAL */
@@ -31,16 +31,16 @@ module exn_pmp64(
         wire above;
         wire frozen;
         if(i==0) begin : first assign above=1; end
-        else begin : lower assign above=page[55:12]>=addr[i-1][53:10]; end
+        else begin : lower assign above=page[55:12]>=addr[i-1][44:1]; end
         if(i==15) begin : last assign frozen=lock[i]; end
         else begin : tor assign frozen=lock[i] || (lock[i+1] && cfg[i+1][4:3]==1); end
         assign packed_cfg[i*8+:8]=cfg[i];
         assign lock[i]=cfg[i][7];
-        wire [53:9] mask=addr[i] ^ (addr[i]+1'b1);
+        wire [44:0] mask=addr[i] ^ (addr[i]+1'b1);
         /* verilator lint_on UNUSEDSIGNAL */
-        wire napot=((page[55:12]^addr[i][53:10]) & ~mask[53:10])==0;
+        wire napot=((page[55:12]^addr[i][44:1]) & ~mask[44:1])==0;
         assign match[i]=cfg[i][4] ? napot :
-            cfg[i][3] && above && page[55:12]<addr[i][53:10];
+            cfg[i][3] && above && page[55:12]<addr[i][44:1];
         assign grant[i]=(machine && !lock[i]) ||
             (execute ? cfg[i][2] : store ? cfg[i][1] : cfg[i][0]);
         always @(posedge clk) begin

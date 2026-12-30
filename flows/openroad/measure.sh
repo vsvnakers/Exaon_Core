@@ -61,7 +61,9 @@ YS
 elif [[ $top == exn_axi64 ]]; then
     touch "$out/rv64"
     if grep -q exn_l1_64 "$out/rtl/rv64/filelist.f"; then
-        index=${RV64_L1_BITS:-10}
+        default=10
+        if grep -q 'L1_BITS=11' "$out/rtl/rv64/exn_axi64.v"; then default=11; fi
+        index=${RV64_L1_BITS:-$default}
         case "$index" in 9|10|11) ;; *) echo "RV64_L1_BITS must be 9, 10 or 11" >&2; exit 2 ;; esac
         config=L1_BYTES=$((8 << index))
         if grep -q 'localparam SET_BITS' "$out/rtl/rv64/exn_l1_64.v"; then
@@ -85,7 +87,11 @@ elif [[ $top == exn_axi64 ]]; then
 read_liberty -lib ${lib%/*}/fakeram45_256x32.lib
 read_verilog $macro $(xargs <"$out/rtl/rv64/filelist.f")
 YS
-    if [[ -n $macro && ${index:-10} != 10 ]]; then
+    if [[ ${RV64_LOAD_BYPASS:-0} == 1 ]]; then
+        echo "chparam -set LOAD_BYPASS 1 $top" >> "$out/map.ys"
+        config+=" LOAD_BYPASS=1"
+    fi
+    if [[ -n $macro && ${index:-10} != ${default:-10} ]]; then
         echo "chparam -set L1_BITS $index $top" >> "$out/map.ys"
     fi
 elif [[ $top == exn_video ]]; then

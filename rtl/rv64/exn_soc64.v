@@ -3,7 +3,7 @@
 // Local slaves consume AW and W together. External AW/W remain independent.
 module exn_soc64 #(
     parameter [63:0] RESET_PC=64'h1000,
-    parameter MTIME_DIV=250, UART_TX_CYCLES=0
+    parameter MTIME_DIV=250, UART_TX_CYCLES=0, LOAD_BYPASS=0
 )(
     input clk,rst,
     output [63:0] araddr,awaddr,wdata,
@@ -95,7 +95,7 @@ module exn_soc64 #(
             end
         end
     end
-    exn_axi64 #(.RESET_PC(RESET_PC)) core(
+    exn_axi64 #(.RESET_PC(RESET_PC),.LOAD_BYPASS(LOAD_BYPASS)) core(
         .clk(clk),.rst(rst),.araddr(araddr),.awaddr(awaddr),.wdata(wdata),.wstrb(wstrb),
         .arvalid(car),.rready(cr),.awvalid(caw),.wvalid(cw),.bready(cb),
         .arready(uart ? uar : plic ? par : clint ? !tr : arready),

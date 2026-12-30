@@ -23,9 +23,11 @@ if len(refs) != 20:
 def sample(core, ref):
     name = ref["test"]
     rv32 = core == "rv32"
-    image = root / "build/compare" / ("images" if rv32 else "images-rv64") / (name + ".bin")
+    # Keep the compiler experiment separate from the same-image comparison.
+    images = {"rv32": "images", "bitmanip": "images-rv64-b"}.get(core, "images-rv64")
+    image = root / "build/compare" / images / (name + ".bin")
     digest = hashlib.sha256(image.read_bytes()).hexdigest()
-    exe = build / core / ("Vexn_axi4_top" if rv32 else "Vcv")
+    exe = build / ("new" if core == "bitmanip" else core) / ("Vexn_axi4_top" if rv32 else "Vcv")
     with tempfile.TemporaryDirectory(dir=out) as work:
         (Path(work) / "trace_hart_0.dasm").symlink_to(os.devnull)
         proc = subprocess.run([exe, image, str(latency)], cwd=work, capture_output=True, text=True, timeout=900)

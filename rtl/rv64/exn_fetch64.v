@@ -2,7 +2,7 @@
 // Only the shared walker can authorize the first beat of a new virtual page.
 // A speculative fault travels with its beat and is invisible until consumed.
 module exn_fetch64 #(
-    parameter PREFETCH=1, L1_BITS=10
+    parameter PREFETCH=1, L1_BITS=11
 )(
     input clk,rst,redirect,invalidate,shoot,hint,
     input [20:3] predicted,

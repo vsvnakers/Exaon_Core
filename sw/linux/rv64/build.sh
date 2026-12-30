@@ -4,7 +4,15 @@ out=/project/build/rv64/os
 cd /project
 export ARCH=riscv CROSS_COMPILE=riscv64-unknown-elf-
 ld=riscv64-linux-gnu-ld
-dtc -I dts -O dtb -o "$out/board.dtb" sw/dts/exaon64.dts
+board=exaon64
+fpu=-d
+expected='# CONFIG_FPU is not set'
+if [[ ${RV64_GC:-0} == 1 ]]; then
+    board=exaon64-gc
+    fpu=-e
+    expected=CONFIG_FPU=y
+fi
+dtc -I dts -O dtb -o "$out/board.dtb" "sw/dts/$board.dts"
 cat >"$out/init.list" <<LIST
 dir /dev 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
@@ -22,9 +30,9 @@ make LD=$ld tinyconfig
 sed 's/RV32I/RV64I/g' /project/sw/linux/exaon_rv32.fragment > /tmp/frag
 scripts/kconfig/merge_config.sh -m .config /tmp/frag
 scripts/config -d ARCH_RV32I -e ARCH_RV64I -e EXPERT -d RELOCATABLE -d RANDOMIZE_BASE \
-    -d RISCV_ISA_V -d FPU -e INITRAMFS_COMPRESSION_NONE --set-str INITRAMFS_SOURCE "$root $out/init.list"
+    -d RISCV_ISA_V "$fpu" FPU -e INITRAMFS_COMPRESSION_NONE --set-str INITRAMFS_SOURCE "$root $out/init.list"
 make LD=$ld olddefconfig
 grep -qx CONFIG_64BIT=y .config
-grep -qx '# CONFIG_FPU is not set' .config
+grep -qx "$expected" .config
 make LD=$ld -j8 Image
 cp arch/riscv/boot/Image .config vmlinux "$out"

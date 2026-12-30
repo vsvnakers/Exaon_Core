@@ -4,5 +4,6 @@
 !scripts/
 !flows/
 !tb/
+!sw/linux/rv64/polynomial.c
 **/__pycache__
 **/obj_dir

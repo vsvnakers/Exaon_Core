@@ -1,7 +1,7 @@
-// Eight entries cover IF through COMMIT, one per accepted fetch group.
+// Sixteen entries cover IF through COMMIT, one per accepted fetch group.
 // The tail may hold the next prediction while the instruction stream is
 // stalled. EX consumes in order. Only retirement releases training metadata.
-// The in-order pipeline cannot have more than seven accepted groups live.
+// The in-order pipeline also tracks the store-only spill slots on a delayed B.
 module exn_ftq64(
     input clk,rst,clear,
     input [15:1] pc,
@@ -9,19 +9,21 @@ module exn_ftq64(
     output taken,
     output [20:1] target,
     output [20:0] ex_hint,
-    input issue,trap,flush,mem_fault,store_push,store_error,retire,
+    input issue,trap,flush,mem_fault,store_push,store_done,store_error,retire,
     input control,conditional,direction,local_target,call,pop,
     input [20:1] destination,link
 );
-    reg [2:0] tail,resolve,head,mem_token,store_token;
-    reg [20:0] prediction[0:7];
-    reg [15:1] source[0:7];
-    reg [15:0] histories[0:7];
-    reg [2:0] choice[0:7];
-    reg [24:0] outcome[0:7];
-    reg [7:0] eligible;
+    reg [3:0] tail,resolve,head,mem_token;
+    reg [3:0] store_token[0:3];
+    reg [1:0] sb_front,sb_back;
+    reg [20:0] prediction[0:15];
+    reg [15:1] source[0:15];
+    reg [15:0] histories[0:15];
+    reg [2:0] choice[0:15];
+    reg [24:0] outcome[0:15];
+    reg [15:0] eligible;
     reg held;
-    reg [15:0] history,mem_history,store_history;
+    reg [15:0] history,mem_history,store_history[0:3];
     reg [20:1] ras[0:7];
     reg [2:0] top;
     reg [3:0] depth;
@@ -31,7 +33,7 @@ module exn_ftq64(
     wire [20:0] current=held ? prediction[tail] : {raw_taken,raw_target};
     assign {taken,target}=current;
     assign ex_hint=prediction[resolve];
-    wire [2:0] resume=store_error ? store_token : mem_fault ? mem_token :
+    wire [3:0] resume=store_error ? store_token[sb_front] : mem_fault ? mem_token :
                       trap ? resolve : resolve+1'b1;
     reg train,trained_predicted;
     reg [15:1] trained_pc;
@@ -48,7 +50,7 @@ module exn_ftq64(
 
     always @(posedge clk) begin
         if(rst) begin
-            tail<=0; resolve<=0; head<=0; held<=0;
+            tail<=0; resolve<=0; head<=0; held<=0; sb_front<=0; sb_back<=0;
         end else begin
             if(!held) begin
                 prediction[tail]<={raw_taken,raw_target};
@@ -63,7 +65,12 @@ module exn_ftq64(
                 mem_token<=resolve;
                 resolve<=resolve+1'b1;
             end
-            if(store_push) store_token<=mem_token;
+            if(store_push) begin
+                store_token[sb_back]<=mem_token;
+                sb_back<=sb_back+1'b1;
+            end
+            if(store_done) sb_front<=sb_front+1'b1;
+            if(store_error) begin sb_front<=0; sb_back<=0; end
             if(flush) begin tail<=resume; resolve<=resume; end
             if(retire) head<=head+1'b1;
         end
@@ -82,8 +89,8 @@ module exn_ftq64(
     always @(posedge clk) begin
         if(rst || clear) begin history<=0; top<=0; depth<=0; end
         else begin
-            if(store_push) store_history<=mem_history;
-            if(store_error) history<=store_history;
+            if(store_push) store_history[sb_back]<=mem_history;
+            if(store_error) history<=store_history[sb_front];
             else if(mem_fault) history<=mem_history;
             else if(issue && !trap) begin
                 mem_history<=history;

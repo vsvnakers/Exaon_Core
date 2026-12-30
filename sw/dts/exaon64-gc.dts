@@ -1,0 +1,10 @@
+/include/ "exaon64.dts"
+
+/ {
+    model = "Exaon Core RV64GC+B SoC";
+};
+
+&cpu0 {
+    riscv,isa = "rv64imafdc_zba_zbb_zbs_zicsr_zifencei";
+    riscv,isa-extensions = "i", "m", "a", "f", "d", "c", "zba", "zbb", "zbs", "zicsr", "zifencei";
+};

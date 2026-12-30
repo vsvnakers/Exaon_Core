@@ -1,8 +1,45 @@
 CAPI=2:
 name: exaon:core:exaon_core:0.2.0
-description: Synthesizable RV32IMAC + Zicsr + Zifencei scalar RISC-V core with M/S/U privilege, Sv32 MMU, 2-way L1I/L1D caches, AXI4 master interface, and optional CLINT/PLIC/NS16550A peripherals (pure Verilog-2005).
+description: Eight-stage RV64IMACB processor with Sv39, PMP and AXI4. Includes the original RV32 compatibility targets.
 
 filesets:
+  rv64:
+    files:
+      - rtl/cache/exn_sram_bank.v
+      - rtl/core/exn_alu.v
+      - rtl/core/exn_branch.v
+      - rtl/core/exn_decoder.v
+      - rtl/core/exn_div.v
+      - rtl/core/exn_imm_gen.v
+      - rtl/core/exn_regfile.v
+      - rtl/core/exn_rvc_dec.v
+      - rtl/rv64/exn_pmp64.v
+      - rtl/rv64/exn_priv64.v
+      - rtl/rv64/exn_l1_64.v
+      - rtl/rv64/exn_fetch64.v
+      - rtl/rv64/exn_btb64.v
+      - rtl/rv64/exn_ftq64.v
+      - rtl/rv64/exn_zb64.v
+      - rtl/rv64/exn_lane64.v
+      - rtl/rv64/exn_pipe64.v
+      - rtl/rv64/exn_store64.v
+      - rtl/rv64/exn_axi64.v
+      - rtl/rv64/exn_core64.v
+    file_type: verilogSource
+
+  soc64:
+    files:
+      - rtl/bus/exn_plic.v
+      - rtl/bus/exn_uart16550.v
+      - rtl/rv64/exn_soc64.v
+    file_type: verilogSource
+
+  cluster64:
+    files:
+      - rtl/rv64/exn_outer64.sv
+      - rtl/rv64/exn_cluster64.sv
+    file_type: systemVerilogSource
+
   rtl:
     files:
       - rtl/core/exn_alu.v
@@ -98,6 +135,29 @@ parameters:
     paramtype: vlogparam
 
 targets:
+  lint_rv64: &lint_rv64
+    description: Check the RV64 AXI core
+    filesets: [rv64]
+    toplevel: exn_axi64
+    default_tool: verilator
+    tools:
+      verilator:
+        mode: lint-only
+        verilator_options: ["-Wall"]
+
+  lint_soc64:
+    <<: *lint_rv64
+    description: Check the RV64 SoC and its interrupt and UART devices
+    filesets: [rv64, soc64]
+    toplevel: exn_soc64
+
+  lint_cluster64:
+    <<: *lint_rv64
+    description: Check the RV64 AXI core with L2 and shared L3
+    filesets: [rv64, cluster64]
+    toplevel: exn_cluster64
+
+  # Keep the original default for existing dependency users.
   default: &default
     filesets:
       - rtl

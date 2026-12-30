@@ -12,7 +12,16 @@ out = root / "build/rv64/act"
 cfg = out / "cfg"
 act = root / "build/zve/riscv-arch-test-act4"
 jobs = int(os.environ.get("JOBS", "5"))
+prefix = os.getenv("RV_PREFIX") or "riscv-none-elf-"
 extensions = "I,M,Zmmul,Zaamo,Zalrsc,F,D,Zca,Zcd,Zicsr,Zifencei,Zicntr,Zba,Zbb,Zbs,PMP,Sv,Svade,Svbare"
+
+
+def counter_mask(match):
+    # Expose cycle, time and instret only. There are no programmable counters.
+    name = match[1]
+    enabled = 3 if name in ("SCOUNTENABLE_EN", "MCOUNTENABLE_EN") else 0
+    mask = ["true"] * enabled + ["false"] * (32 - enabled)
+    return f"  {name}: [{', '.join(mask)}]"
 
 
 def generate():
@@ -20,20 +29,20 @@ def generate():
     cfg.mkdir(parents=True, exist_ok=True)
     for name in ("link.ld", "rvmodel_macros.h"):
         shutil.copyfile(template / name, cfg / name)
-    config = (template / "test_config.yaml").read_text().replace("riscv64-unknown-elf", "riscv-none-elf")
+    config = (template / "test_config.yaml").read_text().replace("riscv64-unknown-elf-", prefix)
     config = re.sub(r"^objdump_exe:.*\n", "", config, flags=re.M)
     (cfg / "test_config.yaml").write_text(config)
     profile = (template / "sail-RVA20S64.yaml").read_text()
     profile = re.sub(r"^  - \{ name: (Zicclsm|Sv48|Zihpm),.*$", "", profile, flags=re.M)
     profile = re.sub(r"(?m)^  (SCOUNTENABLE_EN|MCOUNTENABLE_EN|COUNTINHIBIT_EN|HPM_COUNTER_EN):\s*\[[^]]+\]",
-                     lambda m: "  "+m[1]+": ["+", ".join(["false" if m[1].startswith(("HPM","COUNT")) else "true"]*3+["false"]*29)+"]",profile)
+                     counter_mask, profile)
     profile = profile.replace("MCOUNTINHIBIT_IMPLEMENTED: true", "MCOUNTINHIBIT_IMPLEMENTED: false")
     profile = profile.replace("EXCEPTION_PRIORITY: low", "EXCEPTION_PRIORITY: high")
     profile = re.sub(r"^  (HPM_COUNTER[0-9]+_WIDTH|HPM_EVENTS|COUNTINHIBIT_EN):.*", "", profile, flags=re.M)
-    extra = "".join('  - { name: '+x+', version: "= 1.0.0" }\n' for x in ("Zba", "Zbb", "Zbs"))
-    profile = profile.replace("params:", extra+"params:", 1)
+    extra = "".join(f'  - {{ name: {x}, version: "= 1.0.0" }}\n' for x in ("Zba", "Zbb", "Zbs"))
+    profile = profile.replace("params:", extra + "params:", 1)
     profile = profile.replace("MISALIGNED_LDST: true", "MISALIGNED_LDST: false")
-    profile = re.sub(r"^  MISALIGNED_(MAX|SPLIT).*","",profile,flags=re.M)
+    profile = re.sub(r"^  MISALIGNED_(MAX|SPLIT).*", "", profile, flags=re.M)
     profile = profile.replace("PMP_GRANULARITY: 2", "PMP_GRANULARITY: 12")
     profile = profile.replace("PMP_NA4_SUPPORTED: true", "PMP_NA4_SUPPORTED: false")
     (cfg / "sail-RVA20S64.yaml").write_text(profile)
@@ -49,12 +58,11 @@ def generate():
 
 
 def run(elf):
-    prefix = os.getenv("RV_PREFIX", "riscv-none-elf-")
-    names = subprocess.check_output([prefix+"nm", elf], text=True)
+    names = subprocess.check_output([prefix + "nm", elf], text=True)
     tohost = re.search(r"^([0-9a-f]+) . tohost$", names, re.M)[1]
     image = elf.with_suffix(".bin")
-    subprocess.run([prefix+"objcopy", "-O", "binary", elf, image], check=True)
-    proc = subprocess.run([root/"build/rv64/gc/obj/Vcv", image, tohost],
+    subprocess.run([prefix + "objcopy", "-O", "binary", elf, image], check=True)
+    proc = subprocess.run([root / "build/rv64/gc/obj/Vcv", image, tohost],
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     return elf.stem, proc.returncode, proc.stdout.decode(errors="replace")
 
@@ -65,7 +73,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not args.replay:
         generate()
-    files = sorted((out/"work/sail-RVA20S64/elfs").rglob("*.elf"))
+    files = sorted((out / "work/sail-RVA20S64/elfs").rglob("*.elf"))
     if len(files) != 506:
         raise SystemExit(f"Expected 506 ACT4 ELFs, found {len(files)}")
     failed = 0

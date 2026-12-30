@@ -1,7 +1,7 @@
 // Direct predictor checks in addition to the architectural PC oracle.
 module exn_ftq64_tb;
     reg clk=0,rst=1,clear=0,accept=0,issue=0,trap=0,flush=0;
-    reg mem_fault=0,store_push=0,store_error=0,retire=0;
+    reg mem_fault=0,store_push=0,store_done=0,store_error=0,retire=0;
     reg control=0,conditional=0,direction=0,call=0,pop=0;
     reg [15:1] pc=0;
     reg [20:1] destination=0,link=0;
@@ -65,9 +65,9 @@ module exn_ftq64_tb;
         // A resolved branch keeps its token and drops the two younger
         // groups plus the next prediction. A trap drops its own token too.
         issue=1; flush=1; control=1; direction=1; tick;
-        if(dut.tail!==6 || dut.resolve!==6) $fatal(1,"branch rewind");
+        if(dut.tail!==14 || dut.resolve!==14) $fatal(1,"branch rewind");
         fetch(100); issue=1; trap=1; flush=1; tick;
-        if(dut.tail!==6 || dut.resolve!==6) $fatal(1,"trap rewind");
+        if(dut.tail!==14 || dut.resolve!==14) $fatal(1,"trap rewind");
 
         // Roll back a paired conditional and both younger groups at B.
         reset;

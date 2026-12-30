@@ -15,5 +15,6 @@ rtl/rv64/exn_ftq64.v
 rtl/rv64/exn_zb64.v
 rtl/rv64/exn_lane64.v
 rtl/rv64/exn_pipe64.v
+rtl/rv64/exn_store64.v
 rtl/rv64/exn_axi64.v
 rtl/rv64/exn_core64.v

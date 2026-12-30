@@ -35,6 +35,7 @@ module exn_core64 #(
         .fetch_redirect(),.fetch_step(),.fetch_hint(),.fetch_target(),.pair_ok(pair_ok),
         .load_hint(),.load_guess(),.data_valid(data_valid),.data_addr(data_addr),
         .data_wdata(data_wdata),.data_wstrb(data_wstrb),.data_size(data_size),
+        .store_pc(),.sb_pc(64'b0),.sb_addr(64'b0),.sb_accept(),.sb_commit(),
         .fast_data(64'b0),.fast_load(1'b0),.store_push(1'b0),.store_done(1'b0),.store_error(1'b0),
         .data_ready(data_ready),.data_fault(data_fault),.data_access(data_access),
         .data_rdata(data_rdata),.atomic_op(atomic_op),.halted(halted),.cause(cause),
