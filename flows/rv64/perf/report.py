@@ -8,9 +8,10 @@ out = Path(__file__).resolve().parents[3] / "build/ipc"
 latency = int(os.getenv("RV64_READ_LATENCY", "1"))
 if latency != 1:
     out = out / f"read-{latency}"
-print(f"AXI first read beat after {latency} cycles")
-variants = ("old", "new", "cv", "rv32", "nopred", "nopref", "l1small", "l1large")
-events = ("pairs", "branches", "wrong", "redirects", "memory_wait", "fetch_empty", "loads", "stores")
+print(f"AXI first read beat after {latency} cycle(s)")
+variants = ("old", "p0", "p1", "new", "cv", "rv32", "nopred", "nopref", "l1small", "l1large")
+events = ("reads", "writes", "pairs", "branches", "wrong", "redirects", "memory_wait", "fetch_empty", "loads", "stores",
+          "fast_loads", "load_use", "buffered", "deferred", "held", "lines", "tage_matches", "returns_correct")
 
 
 def read(variant):
@@ -21,9 +22,17 @@ def read(variant):
     return rows
 
 
+# A rebuilt but different compiler payload must not silently redefine
+# the reference. The archived cycle counts apply only to one-cycle RAM.
+with Path(__file__).with_name("split.csv").open() as f:
+    archive = {row["test"]: row for row in csv.DictReader(f)}
 samples = {v: read(v) for v in variants}
 results = []
 for test, row in samples["new"].items():
+    pinned = archive[test]
+    if (row["sha256"] != pinned["sha256"] or row["retired"] != pinned["retired"]
+            or (latency == 1 and pinned["new"] != samples["old"][test]["cycles"])):
+        raise ValueError(f"{test} differs from the archived RV64 baseline")
     result = {k: row[k] for k in ("test", "sha256", "crc", "retired")}
     for v in variants:
         ref = samples[v][test]

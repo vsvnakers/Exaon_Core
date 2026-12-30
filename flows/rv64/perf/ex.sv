@@ -61,6 +61,22 @@ module cv (
     // Follow the two mcycle reads in port.c, excluding boot and mailbox writes.
     bit measuring;
     longint unsigned pairs, branches, wrong, waiting, starved, redirects, loads, stores;
+`ifdef PROFILE_FTQ
+    longint unsigned fast_loads,load_use,buffered,deferred,held,lines,tage_hits,ras_hits;
+    always @(posedge clk) if(measuring) begin
+        if(dut.fast_load) fast_loads<=fast_loads+1;
+        if(dut.cpu.load_use) load_use<=load_use+1;
+        if(dut.store_push) buffered<=buffered+1;
+        if(dut.cpu.defer && !dut.cpu.memory_wait) deferred<=deferred+1;
+        if(dut.cpu.hold_wb) held<=held+1;
+        if(m_axi_arvalid && m_axi_arready && m_axi_arlen==3) lines<=lines+1;
+        if(dut.cpu.ftq.train && dut.cpu.ftq.trained[23] && dut.cpu.ftq.trained_choice[2:1]!=0)
+            tage_hits<=tage_hits+1;
+        if(dut.cpu.issue && dut.cpu.pop && !dut.cpu.wrong) ras_hits<=ras_hits+1;
+    end
+    final $display("fast_loads=%0d load_use=%0d buffered=%0d deferred=%0d held=%0d lines=%0d tage_matches=%0d returns_correct=%0d",
+                    fast_loads,load_use,buffered,deferred,held,lines,tage_hits,ras_hits);
+`endif
     always @(posedge clk) begin
         if (dut.cpu.issue && dut.cpu.op==7'h73 && dut.cpu.inst[31:20]==12'hb00)
             measuring<=!measuring;

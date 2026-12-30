@@ -36,7 +36,7 @@ def sample(core, ref):
         raise RuntimeError(name)
     fields = {}
     for line in proc.stdout.splitlines():
-        if line.startswith(("status=", "pairs=")):
+        if line.startswith(("status=", "pairs=", "fast_loads=")):
             fields.update(pair.split("=") for pair in line.split())
     if int(fields["status"]) or int(fields["crc"], 16) != int(ref["crc"], 16):
         raise ValueError(f"Bad result {log}")
