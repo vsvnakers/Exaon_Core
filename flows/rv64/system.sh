@@ -3,6 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 out=build/rv64/system
 mkdir -p "$out"
+iverilog -g2012 -s exn_ftq64_tb -o "$out/ftq" -f rtl/rv64/filelist.f tb/exn_ftq64_tb.sv
+vvp "$out/ftq"
 for prefetch in 0 1; do
     iverilog -g2012 -s exn_fetch64_tb -Pexn_fetch64_tb.PREFETCH=$prefetch \
         -o "$out/fetch" -f rtl/rv64/filelist.f tb/exn_fetch64_tb.sv

@@ -72,6 +72,16 @@ bad_read:
 read_return:
     li t1,42
     bne s6,t1,fail
+    # An unmapped narrow read must remain single-beat, including at
+    # addresses adjacent to external MMIO. Mode 2 suppresses RLAST.
+    li s3,0x30000004
+    la s4,bad_mmio
+    la s5,mmio_return
+bad_mmio:
+    lwu s6,0(s3)
+    j fail
+mmio_return:
+    li s3,0x180000000
     li s2,7
     la s4,bad_write
     la s5,write_return
@@ -124,6 +134,10 @@ branch_target:
     la s0,cell
     li t0,7
     sd t0,0(s0)
+    # B can be delayed beyond the divider completion pulse.
+    divu t1,t0,t0
+    li t2,1
+    bne t1,t2,fail
     # Cold AMO followed by a load must not hit the pre-update word.
     amoadd.d t1,t0,(s0)
     bne t0,t1,fail
@@ -154,6 +168,20 @@ branch_target:
     sd t1,0(s0)
     sc.d t2,zero,(s0)
     beqz t2,fail
+    # Start a WRAP at beat three. The bench poisons the following
+    # (wrapped) beat once. It must be refetched, never exposed as a hit.
+    addi t0,s0,0x600
+    li t1,0x12345
+    sd t1,0(t0)
+    ld t2,24(t0)
+    bnez t2,fail
+    ld t3,0(t0)
+    bne t1,t3,fail
+    li t4,0x34
+    sb t4,1(t0)
+    lhu t5,0(t0)
+    li t6,0x3445
+    bne t5,t6,fail
     # A hot D-cache line and a stale I-cache copy must agree after FENCE.I.
     addi s1,s0,64
     li t0,0x0000806700100513  # addi a0,zero,1 / ret

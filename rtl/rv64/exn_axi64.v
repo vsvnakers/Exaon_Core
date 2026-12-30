@@ -25,7 +25,7 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
     wire [63:0] da,dw,status,satp,guess;
     /* verilator lint_on UNUSEDSIGNAL */
     wire load_hint,fast_load,store_push,store_done,store_error;
-    wire [63:0] words;
+    wire [63:0] words /* verilator public_flat_rd */;
     wire [7:0] ds;
     wire [1:0] size;
     wire [5:0] atom;
@@ -52,6 +52,7 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
         ((state==RESP && burst && !rlast) ||
          (state==TAIL && !discard && rlast==final_beat));
     wire i_fill=line_fill && !is_data && !killed;
+    wire critical_i=i_fill && state==RESP;
     wire [1:0] mode=is_data && priv==3 && status[17] ? status[12:11] : priv;
     wire translate=mode!=3 && satp[63:60]==8;
     wire [63:0] window,if_addr;
@@ -63,8 +64,8 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
         .priv(priv),.pc(pc),.consume(fetch && if_ready),.step(step),
         .ready(if_ready),.fault(if_fault),.access(if_access),.split(split),.pair_ok(pair_ok),
         .window(window),.request(request),.address(if_addr),
-        .complete(done && !is_data && !killed),.failed(failed),.bus_error(access_error),
-        .physical(pa[63:3]),.refill(answer),
+        .complete(critical_i || (done && !is_data && !killed)),.failed(failed),.bus_error(access_error),
+        .physical(pa[63:3]),.refill(critical_i ? rdata : answer),
         .probe(i_probe),.fill(i_fill),.last(final_beat),.way(fill_way),
         .line_addr(line_addr),.line_data(rdata),.hit(i_hit),.selected(i_selected),.cached(i_word));
     /* verilator lint_off PINCONNECTEMPTY */
@@ -286,7 +287,7 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
                     if(burst && !rlast) begin
                         // A successful critical word is usable before the
                         // remaining beats. Drain even a killed/error burst.
-                        critical<=1;
+                        critical<=is_data || bad_beat;
                         failed<=bad_beat; access_error<=bad_beat;
                         discard<=bad_beat; beat_no<=1; state<=TAIL;
                     end else if(bad_beat || rlast==burst) begin

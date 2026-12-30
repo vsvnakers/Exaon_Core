@@ -10,6 +10,7 @@ rtl/rv64/exn_priv64.v
 rtl/rv64/exn_l1_64.v
 rtl/rv64/exn_fetch64.v
 rtl/rv64/exn_btb64.v
+rtl/rv64/exn_ftq64.v
 rtl/rv64/exn_lane64.v
 rtl/rv64/exn_pipe64.v
 rtl/rv64/exn_axi64.v

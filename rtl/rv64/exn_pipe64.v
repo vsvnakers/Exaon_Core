@@ -65,7 +65,7 @@ module exn_pipe64 #(
     wire [20:1] predicted_low;
     assign fetch_hint=PREDICT && predict;
     assign fetch_target=predicted_low[20:3];
-    reg [20:0] pd_hint,id_hint,ex_hint;
+    wire [20:0] ex_hint;
     reg pdv,idv,xv,mv;
     // Bundle carries both instruction PCs implicitly through the first length.
     reg [134:0] pd,id,ex;
@@ -152,11 +152,11 @@ module exn_pipe64 #(
             end
         end
     endfunction
-    // Speculate with the registered base, avoiding a path through the EX
-    // forwarding network into SRAM. MEM checks the real address before use.
-    assign load_hint=xv && op==7'h03;
-    assign load_guess=xa+{{52{inst[31]}},inst[31:20]};
     wire [63:0] a=forward(inst[19:15],xa),b=forward(inst[24:20],xb);
+    // Probe with the forwarded base. MEM rechecks the full address,
+    // privilege and cacheability before consuming a speculative read.
+    assign load_hint=xv && op==7'h03;
+    assign load_guess=a+{{52{inst[31]}},inst[31:20]};
     wire [63:0] c=forward(second[19:15],xc),d=forward(second[24:20],xd);
     wire legal,jump,writes,load,store,divide,taken,legal2,taken2,writes2;
     wire [63:0] alu,alu2,div_a,div_b,quotient;
@@ -185,7 +185,7 @@ module exn_pipe64 #(
     wire trap,sys_redirect;
     wire control=jump || op==7'h63 || (two && second[6:0]==7'h63);
     wire defer=xv && (store_push || sb_mr) &&
-               (trap || control || op==7'h73 || op==7'h0f || (two && !legal2));
+               (trap || control || divide || op==7'h73 || op==7'h0f || (two && !legal2));
     wire interlock=memory_wait || load_use || defer;
     wire mfault=store_error || (data_valid && data_ready && data_fault);
     reg dividing;
@@ -221,27 +221,22 @@ module exn_pipe64 #(
         ((f==0 && inst[31:25]==9) || (f!=0 && inst[31:20]==12'h180));
     assign invalidate=issue && fence && f==1;
     wire resolved_taken=jump || taken || (two && taken2 && legal2);
-    wire [63:0] branch_pc=jump || taken ? {alu[63:1],1'b0} : alu2;
+    wire [63:0] branch_pc=jump || op==7'h63 ? {alu[63:1],1'b0} : alu2;
     wire [63:0] fallthrough=two && legal2 ? pc1+(second_short ? 64'd2 : 64'd4) : pc1;
     wire [63:0] resolved_pc=resolved_taken ? branch_pc : fallthrough;
-    wire wrong=ex_hint[20] ? !resolved_taken || {xpc[63:21],ex_hint[19:0],1'b0}!=branch_pc :
+    wire wrong=PREDICT && ex_hint[20] ? !resolved_taken || {xpc[63:21],ex_hint[19:0],1'b0}!=branch_pc :
                               resolved_taken;
-    // Train one cycle after resolution. A fence cancels pending training.
-    reg train,train_taken,train_local;
-    reg [15:1] train_pc;
-    reg [20:1] train_target;
-    always @(posedge clk) begin
-        train<=!rst && PREDICT && issue && !trap && !replay_tail &&
-               !invalidate && !translation_flush && (control || ex_hint[20]);
-        train_taken<=resolved_taken;
-        train_local<=branch_pc[63:21]==xpc[63:21];
-        train_pc<=xpc[15:1];
-        train_target<=branch_pc[20:1];
-    end
-    exn_btb64 predictor(.clk(clk),.rst(rst),.clear(invalidate || translation_flush),
-        .index_pc(pc[15:1]),.taken(predict),.target(predicted_low),
-        .train(train),.direction(train_taken),.local_target(train_local),
-        .source(train_pc),.destination(train_target));
+    wire link_rd=inst[11:7]==1 || inst[11:7]==5;
+    wire link_rs=inst[19:15]==1 || inst[19:15]==5;
+    wire pop=op==7'h67 && link_rs && (!link_rd || inst[19:15]!=inst[11:7]);
+    exn_ftq64 ftq(.clk(clk),.rst(rst),.clear(invalidate || translation_flush),
+        .pc(pc[15:1]),.accept(fetch_valid && fetch_ready),.taken(predict),
+        .target(predicted_low),.ex_hint(ex_hint),.issue(issue),.trap(trap),.flush(flush),
+        .mem_fault(mfault),.store_push(store_push),.store_error(store_error),.retire(retire),
+        .control(control && !replay_tail),.conditional(control && !jump && !replay_tail),
+        .call(jump && link_rd),.pop(pop),.link(pc1[20:1]),
+        .direction(resolved_taken),.local_target(branch_pc[63:21]==xpc[63:21]),
+        .destination(branch_pc[20:1]));
     assign flush=mfault || (issue && (trap || sys_redirect || wrong || replay_tail || fence || op==7'h73));
     assign fetch_redirect=flush || (PREDICT && predict && fetch_valid && fetch_ready);
     wire [63:0] redirect_pc=trap || sys_redirect ? target : resolved_pc;
@@ -302,11 +297,10 @@ module exn_pipe64 #(
                     pc<=trap_pc; cause<=trap_cause; halted<=1;
                 end
             end else if(advance) begin
-                xv<=idv; ex<=id; ex_hint<=id_hint;
-                idv<=pdv; id<=pd; id_hint<=pd_hint;
+                xv<=idv; ex<=id;
+                idv<=pdv; id<=pd;
                 pdv<=fetch_valid && fetch_ready;
                 if(fetch_valid && fetch_ready) begin
-                    pd_hint<={PREDICT && predict,predicted_low};
                     pd<={short1,fetch_access,fetch_split,fetch_fault,short0 && bad0,pair,short0,pc,i0,i1};
                     pc<=PREDICT && predict ? {pc[63:21],predicted_low,1'b0} : next_fetch;
                 end

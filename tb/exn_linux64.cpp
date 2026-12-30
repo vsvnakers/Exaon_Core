@@ -37,12 +37,13 @@ static void write64(uint64_t a,uint64_t v,unsigned en) {
 int main(int argc,char**argv) {
     if(argc!=4 && argc!=2) return 2;
     bool directed=argc==2;
-    // On unmapped requests, exercise DECERR, wrong IDs and missing RLAST.
+    // On unmapped requests, exercise DECERR, wrong IDs and malformed RLAST.
     // Inject late responses in the latter two runs, independently of AW/W.
     auto mode=std::getenv("RV64_FAULT_MODE");
     unsigned fault=directed && mode ? std::atoi(mode) : 0;
     unsigned read_wait=0,write_wait=0,left=0;
     uint64_t next=0;
+    bool poison=false,damaged=false,retried=false;
     load(argv[1],0);
     if(!directed) { load(argv[2],0x200000); load(argv[3],0x7000000); }
     uint64_t users=0,retired=0,pairs=0,reads=0,writes=0;
@@ -63,14 +64,18 @@ int main(int argc,char**argv) {
         d.awready=!write_wait && !aw && !d.bvalid && n%3!=0;
         d.wready=!write_wait && !w && !d.bvalid && n%4!=0;
         d.clk=0; d.eval();
-        // Check all successful RAM loads at DONE, including the early hit
-        // path, and the original value entering AMO execution at EXEC.
+        // Include speculative hits, translated hits, critical responses,
+        // single reads and the original value entering AMO execution.
         const auto *r=d.rootp;
         const auto state=r->exn_soc64__DOT__core__DOT__state;
-        const auto pa=r->exn_soc64__DOT__core__DOT__pa;
-        if(memory(pa) && (state==7 || (state==10 && r->exn_soc64__DOT__core__DOT__is_data &&
+        const auto fast=r->exn_soc64__DOT__core__DOT__fast_load;
+        const auto pa=fast && state==0 ? r->exn_soc64__DOT__core__DOT__cpu__DOT__maddr :
+                                        r->exn_soc64__DOT__core__DOT__pa;
+        const bool complete=state==10 || r->exn_soc64__DOT__core__DOT__critical;
+        if(memory(pa) && (fast || state==7 || (complete && r->exn_soc64__DOT__core__DOT__is_data &&
            !r->exn_soc64__DOT__core__DOT__write_req && !r->exn_soc64__DOT__core__DOT__failed))) {
-            auto got=state==7 ? r->exn_soc64__DOT__core__DOT__beat : r->exn_soc64__DOT__core__DOT__answer;
+            auto got=fast ? r->exn_soc64__DOT__core__DOT__words :
+                     state==7 ? r->exn_soc64__DOT__core__DOT__beat : r->exn_soc64__DOT__core__DOT__answer;
             if(got!=read64(pa)) {
                 fprintf(stderr,"cache mismatch %" PRIx64 " expected %" PRIx64 " got %" PRIx64 "\n",
                         uint64_t(pa),read64(pa),uint64_t(got));
@@ -93,6 +98,10 @@ int main(int argc,char**argv) {
             prev_ar=d.araddr; prev_aw=d.awaddr; prev_w=d.wdata; prev_st=d.wstrb;
         }
         uint64_t addr=d.araddr;
+        if(directed && ar && wrap && !(d.arprot&4)) {
+            poison=!damaged && (addr&0xfff)==0x618;
+            if(damaged && (addr&0xfff)==0x600) retried=true;
+        }
         if(d.awready && d.awvalid) { wa=d.awaddr; aw=true; }
         if(d.wready && d.wvalid) { wd=d.wdata; st=d.wstrb; w=true; }
         d.clk=1; d.eval();
@@ -118,6 +127,12 @@ int main(int argc,char**argv) {
                 d.rlast=left!=0;
                 left=0;
             }
+            if(poison && left==2) {
+                d.rdata=~d.rdata;
+                d.rresp=2;
+                damaged=true;
+                poison=false;
+            }
             read_wait=3*fault;
             d.rvalid=read_wait==0;
         }
@@ -126,7 +141,7 @@ int main(int argc,char**argv) {
             write64(wa & ~7ULL,wd,st);
             d.bresp=!memory(wa) && fault!=1 ? 3 : 0;
             d.bid=!memory(wa) && fault==1;
-            write_wait=5*fault;
+            write_wait=fault==2 ? 48 : 5*fault;
             aw=w=false; d.bvalid=write_wait==0;
         }
         if(d.tx_valid) {
@@ -143,6 +158,10 @@ int main(int argc,char**argv) {
         if(directed && logbuf.find("RV64 SYSTEM PASS")!=std::string::npos) {
             printf(" cycles=%llu retired=%llu pairs=%llu\n", (unsigned long long)n,
                    (unsigned long long)retired,(unsigned long long)pairs);
+            if(!damaged || !retried) {
+                fprintf(stderr,"missing tail fault or line retry\n");
+                return 13;
+            }
             if (users!=1) {
                 fprintf(stderr,"expected one U-mode commit, got %" PRIu64 "\n",users);
                 return 12;
