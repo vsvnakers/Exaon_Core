@@ -1,4 +1,4 @@
-module exn_rvc_dec (
+module exn_rvc_dec #(parameter XLEN = 32) (
     input      [15:0] inst16,
     output reg [31:0] inst32,
     output reg        illegal
@@ -18,6 +18,10 @@ module exn_rvc_dec (
     wire [11:0] imm_lw_sw  = {5'b00000, inst16[5], inst16[12:10], inst16[6], 2'b00};
     wire [11:0] imm_lwsp   = {4'b0000, inst16[3:2], inst16[12], inst16[6:4], 2'b00};
     wire [11:0] imm_swsp   = {4'b0000, inst16[8:7], inst16[12:9], 2'b00};
+
+    wire [11:0] imm_ld = {4'b0, inst16[6:5], inst16[12:10], 3'b0};
+    wire [11:0] imm_ldsp = {3'b0, inst16[4:2], inst16[12], inst16[6:5], 3'b0};
+    wire [11:0] imm_sdsp = {3'b0, inst16[9:7], inst16[12:10], 3'b0};
 
     // CJ jump immediate: inst[12:2] -> offset[11|4|9:8|10|6|7|3:1|5]
     wire [9:0] cj_imm10_1  = {inst16[8], inst16[10:9], inst16[6], inst16[7],
@@ -51,6 +55,14 @@ module exn_rvc_dec (
                     3'b110: begin // C.SW
                         inst32 = {imm_lw_sw[11:5], rs2_p, rs1_p, 3'b010, imm_lw_sw[4:0], 7'h23};
                     end
+                    3'b011: begin // C.LD / C.LDSP
+                        illegal = XLEN != 64 || rd_p == 0;
+                        inst32 = {imm_ld, rs1_p, 3'b011, rd_p, 7'h03};
+                    end
+                    3'b111: begin // C.SD / C.SDSP
+                        illegal = XLEN != 64;
+                        inst32 = {imm_ld[11:5], rs2_p, rs1_p, 3'b011, imm_ld[4:0], 7'h23};
+                    end
                     default: illegal = 1'b1;
                 endcase
             end
@@ -64,7 +76,10 @@ module exn_rvc_dec (
                         inst32 = {imm_ci, rd, 3'b000, rd, 7'h13};
                     end
                     3'b001: begin // C.JAL (RV32)
-                        inst32 = cj_jal_x1;
+                        if (XLEN == 64) begin // C.ADDIW
+                            illegal = rd == 0;
+                            inst32 = {imm_ci, rd, 3'b000, rd, 7'h1b};
+                        end else inst32 = cj_jal_x1;
                     end
                     3'b010: begin // C.LI
                         inst32 = {imm_ci, 5'd0, 3'b000, rd, 7'h13};
@@ -81,23 +96,24 @@ module exn_rvc_dec (
                     3'b100: begin
                         case (inst16[11:10])
                             2'b00: begin // C.SRLI
-                                if (inst16[12])
+                                if (XLEN == 32 && inst16[12])
                                     illegal = 1'b1;
                                 else
-                                    inst32 = {7'h00, inst16[6:2], rs1_p, 3'b101, rs1_p, 7'h13};
+                                    inst32 = {6'h00, inst16[12], inst16[6:2], rs1_p, 3'b101, rs1_p, 7'h13};
                             end
                             2'b01: begin // C.SRAI
-                                if (inst16[12])
+                                if (XLEN == 32 && inst16[12])
                                     illegal = 1'b1;
                                 else
-                                    inst32 = {7'h20, inst16[6:2], rs1_p, 3'b101, rs1_p, 7'h13};
+                                    inst32 = {6'h10, inst16[12], inst16[6:2], rs1_p, 3'b101, rs1_p, 7'h13};
                             end
                             2'b10: begin // C.ANDI
                                 inst32 = {imm_ci, rs1_p, 3'b111, rs1_p, 7'h13};
                             end
                             2'b11: begin
-                                if (inst16[12]) begin
-                                    illegal = 1'b1;
+                                if (inst16[12]) begin // C.SUBW / C.ADDW
+                                    illegal = XLEN != 64 || inst16[6];
+                                    inst32 = {1'b0, ~inst16[5], 5'b0, rs2_p, rs1_p, 3'b000, rs1_p, 7'h3b};
                                 end else begin
                                     case (inst16[6:5])
                                         2'b00: inst32 = {7'h20, rs2_p, rs1_p, 3'b000, rs1_p, 7'h33}; // C.SUB
@@ -127,10 +143,10 @@ module exn_rvc_dec (
             2'b10: begin
                 case (funct3)
                     3'b000: begin // C.SLLI
-                        if (inst16[12])
+                        if (XLEN == 32 && inst16[12])
                             illegal = 1'b1;
                         else
-                            inst32 = {7'h00, inst16[6:2], rd, 3'b001, rd, 7'h13};
+                            inst32 = {6'h00, inst16[12], inst16[6:2], rd, 3'b001, rd, 7'h13};
                     end
                     3'b010: begin // C.LWSP
                         if (rd == 5'd0)
@@ -161,6 +177,14 @@ module exn_rvc_dec (
                     end
                     3'b110: begin // C.SWSP
                         inst32 = {imm_swsp[11:5], rs2, 5'd2, 3'b010, imm_swsp[4:0], 7'h23};
+                    end
+                    3'b011: begin // C.LD / C.LDSP
+                        illegal = XLEN != 64 || rd == 0;
+                        inst32 = {imm_ldsp, 5'd2, 3'b011, rd, 7'h03};
+                    end
+                    3'b111: begin // C.SD / C.SDSP
+                        illegal = XLEN != 64;
+                        inst32 = {imm_sdsp[11:5], rs2, 5'd2, 3'b011, imm_sdsp[4:0], 7'h23};
                     end
                     default: illegal = 1'b1;
                 endcase

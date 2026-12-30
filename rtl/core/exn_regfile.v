@@ -1,27 +1,27 @@
-module exn_regfile (
+module exn_regfile #(parameter XLEN = 32) (
     input         clk,
     input  [4:0]  waddr,
-    input  [31:0] wdata,
+    input  [XLEN-1:0] wdata,
     input         wen,
     input  [4:0]  raddr1,
     input  [4:0]  raddr2,
-    output [31:0] rdata1,
-    output [31:0] rdata2,
+    output [XLEN-1:0] rdata1,
+    output [XLEN-1:0] rdata2,
     input  [4:0]  waddr2,
-    input  [31:0] wdata2,
+    input  [XLEN-1:0] wdata2,
     input         wen2,
     input  [4:0]  raddr3,
     input  [4:0]  raddr4,
-    output [31:0] rdata3,
-    output [31:0] rdata4,
-    output [31:0] debug_a0
+    output [XLEN-1:0] rdata3,
+    output [XLEN-1:0] rdata4,
+    output [XLEN-1:0] debug_a0
 );
-    reg [31:0] rf [0:31];
+    reg [XLEN-1:0] rf [0:31];
 
 `ifndef SYNTHESIS
     integer i;
     initial begin
-        for (i = 0; i < 32; i = i + 1) rf[i] = 32'b0;
+        for (i = 0; i < 32; i = i + 1) rf[i] = {XLEN{1'b0}};
     end
 `endif
 
@@ -34,8 +34,8 @@ module exn_regfile (
     end endgenerate
 
     // Commit-to-read bypass for the four simultaneous operand reads.
-    wire [31:0] visible [0:31];
-    assign visible[0] = 32'b0;
+    wire [XLEN-1:0] visible [0:31];
+    assign visible[0] = {XLEN{1'b0}};
     generate for (row = 1; row < 32; row = row + 1) begin : bypass
         assign visible[row] = wen2 && waddr2 == row[4:0] ? wdata2 :
                               wen && waddr == row[4:0] ? wdata : rf[row];

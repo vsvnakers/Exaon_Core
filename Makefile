@@ -322,3 +322,11 @@ test-int8-soc: dma-boot
 		-Wl,--build-id=none -Wl,-T,tb/programs/link.ld -o build/soc/int8.elf tb/programs/bench_int8.S
 	$(OBJCOPY) -O binary build/soc/int8.elf build/soc/int8.bin
 	python3 flows/int8/check_soc.py
+
+.PHONY: test-rv64 docker-rv64
+test-rv64:
+	TOOLCHAIN="$(TOOLCHAIN)" LLVM_BIN="$(LLVM_BIN)" RV_PREFIX="$(RV_PREFIX)" VERILATOR="$(VERILATOR)" bash flows/rv64/test.sh
+
+docker-rv64:
+	docker build -f flows/int8/Dockerfile -t exaon-rv64:dev .
+	docker run --rm --network=none exaon-rv64:dev make test-rv64

@@ -1,16 +1,16 @@
-module exn_branch (
-    input  [31:0] rs1_val,
-    input  [31:0] rs2_val,
+module exn_branch #(parameter XLEN = 32) (
+    input  [XLEN-1:0] rs1_val,
+    input  [XLEN-1:0] rs2_val,
     input  [2:0]  funct3,
     output reg    taken
 );
-    // Share one 33-bit subtraction for signed and unsigned comparisons.
+    // Share one widened subtraction for signed and unsigned comparisons.
     /* verilator lint_off UNUSEDSIGNAL */
-    wire [32:0] diff = {1'b0, rs1_val} - {1'b0, rs2_val};
+    wire [XLEN:0] diff = {1'b0, rs1_val} - {1'b0, rs2_val};
     /* verilator lint_on UNUSEDSIGNAL */
     wire eq   = (rs1_val == rs2_val);
-    wire lt_u = diff[32];
-    wire lt_s = (rs1_val[31] != rs2_val[31]) ? rs1_val[31] : diff[31];
+    wire lt_u = diff[XLEN];
+    wire lt_s = (rs1_val[XLEN-1] != rs2_val[XLEN-1]) ? rs1_val[XLEN-1] : diff[XLEN-1];
 
     always @(*) begin
         case (funct3)

@@ -2,6 +2,8 @@
 
 ## 1. System & Microarchitecture Overview
 
+The [RV64IMC bring-up core](../flows/rv64/README.md) shares integer datapath modules with the RV32 core. It has a separate file list and blocking memory ports. The eight-stage pipeline and SoC described below still target RV32.
+
 Exaon Core (`exn_axi4_top`) integrates an 8-stage in-order **RV32IMAC + Zicsr + Zifencei** processor (`exn_core`), a 2-level **Sv32 MMU** (`exn_mmu`), 2-way set-associative **L1 I/D caches**, a concurrent read/write **AXI4 master interface**, and optional internal Linux-capable SoC peripherals (**CLINT**, **SiFive PLIC**, **NS16550A UART**).
 
 The optional [SystemVerilog SoC](../flows/soc/README.md) wraps this CPU in `exn_soc` with four requesters, two memory targets, a DMA engine and independent cache parameters. The wrapper defaults to 8 KiB each for instructions and data. Its CPU-local [display controller and 2D engine](../flows/video/README.md) drive the [Linux game](../sw/linux/demo/README.md). The independent GPU master can host an experimental load coalescer. The standalone CPU benchmark keeps its 4 KiB baseline.
