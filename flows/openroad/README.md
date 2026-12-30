@@ -23,6 +23,8 @@ make -C flows/openroad synth ORFS_DIR=/path/to/OpenROAD-flow-scripts PLATFORM=sk
 
 ## Reproducible benchmark configuration through CTS
 
+For the [RV64 measurement and RV32 comparison](../rv64/README.md), use `measure.sh rv64` and `CLOCK_NS=10.0` for both designs. The RV64 target maps eight SRAM macros and times its synchronous reset. The default clock period for the other targets remains 5 ns.
+
 From the repository root, run one command at a time. The Docker image is pinned by digest in [measure.sh](measure.sh). Docker must support Linux amd64 containers. The script sets OpenMP environment variables for emulation on Apple Silicon.
 
 ```sh

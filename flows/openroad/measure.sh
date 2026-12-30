@@ -10,10 +10,11 @@ top=exn_axi4_top
 abc_options=
 case ${1:-} in
     "") define= ;;
+    rv64) top=exn_axi64; define=; abc_options="-script +strash;map" ;;
     video) top=exn_video; define=-DEXN_VIDEO_FAKERAM ;;
     ic-sram|l1-sram) define=; abc_options="-script +strash;map" ;;
     zb) define=-DEXN_ZBA_ZBB ;;
-    *) echo "Usage: bash flows/openroad/measure.sh [zb|video|ic-sram|l1-sram]" >&2; exit 2 ;;
+    *) echo "Usage: bash flows/openroad/measure.sh [zb|video|rv64|ic-sram|l1-sram]" >&2; exit 2 ;;
 esac
 if [[ ${VECTOR:-0} == 1 ]]; then
     [[ ${1:-} == l1-sram ]] || { echo "VECTOR=1 requires l1-sram" >&2; exit 2; }
@@ -22,16 +23,36 @@ if [[ ${VECTOR:-0} == 1 ]]; then
 fi
 bits=${L1_BITS:-7}
 case "$bits" in 7|8) ;; *) exit 2 ;; esac
-test -s "$rtl/filelist.f"
+if [[ $top == exn_axi64 ]]; then
+    test -s "$rtl/rv64/filelist.f"
+    default_period=10.0
+else
+    test -s "$rtl/filelist.f"
+    default_period=5.0
+fi
+period=${CLOCK_NS:-$default_period}
+[[ $period =~ ^[0-9]+([.][0-9]+)?$ && $period =~ [1-9] ]] || exit 2
 mkdir -p "$(dirname "$out")"
 # A new directory keeps a failed stage from picking up a stale checkpoint.
 mkdir "$out"
 cp -R "$rtl" "$out/rtl"
-cp "$src"/{constraint.sdc,measure.tcl} "$out/"
+cp "$src/measure.tcl" "$out/"
 echo "Reports: $out"
-echo "$image $define L1_BITS=$bits TOP=$top" >"$out/config.txt"
+# Only rst_n on RV32 has a false path. RV64 rst is synchronous.
+sed "s/set clk_period .*/set clk_period $period/" "$src/constraint.sdc" |
+    awk -v top="$top" 'top != "exn_axi64" || !/^set_false_path/' > "$out/constraint.sdc"
+echo "$image $define L1_BITS=$bits TOP=$top CLOCK_NS=$period" >"$out/config.txt"
 lib=/OpenROAD-flow-scripts/flow/platforms/nangate45/lib/NangateOpenCellLibrary_typical.lib
-if [[ $top == exn_video ]]; then
+if [[ $top == exn_axi64 ]]; then
+    # Four 512x32 logical banks, two macros per bank.
+    echo 7 > "$out/ic-sram"
+    touch "$out/dc-sram" "$out/rv64"
+    cp "$src/icache_bank.v" "$out/rtl/cache/exn_sram_bank.v"
+    cat > "$out/map.ys" <<YS
+read_liberty -lib ${lib%/*}/fakeram45_256x32.lib
+read_verilog $(xargs <"$out/rtl/rv64/filelist.f")
+YS
+elif [[ $top == exn_video ]]; then
     touch "$out/video"
     cat > "$out/map.ys" <<YS
 read_liberty -lib ${lib%/*}/fakeram45_1024x32.lib

@@ -29,7 +29,7 @@ if {$::env(STAGE) eq "floorplan"} {
     if {$video} {read_lef $p/lef/fakeram45_1024x32.lef}
     if {$banks} {read_lef $p/lef/fakeram45_256x32.lef}
     read_verilog mapped.v
-    if {$video} {link_design exn_video} else {link_design exn_axi4_top}
+    if {[file exists rv64]} {link_design exn_axi64} elseif {$video} {link_design exn_video} else {link_design exn_axi4_top}
     read_sdc constraint.sdc
     set site FreePDK45_38x28_10R_NP_162NW_34O
     if {$video} {

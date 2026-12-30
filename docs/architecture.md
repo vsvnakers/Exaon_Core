@@ -2,7 +2,7 @@
 
 ## 1. System & Microarchitecture Overview
 
-The [RV64IMC bring-up core](../flows/rv64/README.md) shares integer datapath modules with the RV32 core. It has a separate file list and blocking memory ports. The eight-stage pipeline and SoC described below still target RV32.
+The [RV64 path](../flows/rv64/README.md) shares XLEN-aware execution units with RV32. Its eight-stage `exn_core64` can retire two instructions in order. `exn_axi64` adds single-hart W/D atomics, a blocking 4 KiB unified cache, Sv39 translation and a single-beat 64-bit AXI4 master. `exn_soc64` connects a 64-bit CLINT, a one-source PLIC and a 16550-compatible console. The Linux test supplies external ROM and RAM and checks U-mode retirement. The rest of this document describes the default RV32 pipeline and SoC.
 
 Exaon Core (`exn_axi4_top`) integrates an 8-stage in-order **RV32IMAC + Zicsr + Zifencei** processor (`exn_core`), a 2-level **Sv32 MMU** (`exn_mmu`), 2-way set-associative **L1 I/D caches**, a concurrent read/write **AXI4 master interface**, and optional internal Linux-capable SoC peripherals (**CLINT**, **SiFive PLIC**, **NS16550A UART**).
 

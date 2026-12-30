@@ -8,6 +8,8 @@
 
 Exaon Core is a synthesizable **RV32IMAC + Zicsr + Zifencei** asymmetric dual-issue processor core and minimal Linux-capable SoC with an AXI4 master interface, written in pure Verilog-2001/2005 (`exn_*`). It supports **M/S/U privilege modes**, an **Sv32 MMU** with hardware page-table walking, **CLINT**, **SiFive PLIC**, and **NS16550A UART**, and serves as the scalar compute and control core for an extensible heterogeneous SoC platform.
 
+The separate [RV64IMAC and Sv39 system](flows/rv64/README.md) boots OpenSBI and Linux 6.6 into a static LP64 program on Verilated RTL. Run `make docker-rv64` for the fast tests. For the Linux boot, run `make linux64-image` followed by `make docker-test-linux64`. The default FPGA, vector and graphics builds continue to use RV32.
+
 [Core snapshots and dev workflow](docs/versions.md) · [中文上手与优化指南](docs/guide-zh.md) · [Pipeline and hazards](docs/architecture.md) · [Front end vs P1](flows/compare/HYBRID.md) · [P1 measurements](flows/compare/EIGHT.md) · [Earlier results](flows/compare/RESULTS.md) · [Compiler setup](flows/verilator/README.md)
 
 The eight-stage core can retire two instructions in order. The older slot handles any supported instruction. The younger slot accepts independent integer operations or a conditional branch. Software uses the standard RV32 ILP32 ABI. Zba/Zbb is an optional build configuration.
