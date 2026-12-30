@@ -276,7 +276,7 @@ test-vector-unit:
 bench-vector:
 	$(MAKE) -C flows/verilator BUILD_DIR="$(abspath $(BUILD_DIR))/vector" sim-core \
 		VERILATOR=$(VERILATOR) VECTOR=1 ISA_ARCH=rv32imac_zicsr_zve32x_zvl128b \
-		ASM_PROGS="bench_vector bench_vector_bytes" C_PROGS= SEEDS="$(SEEDS)" DCACHE_INDEX_BITS=7 \
+		ASM_PROGS="bench_vector bench_vector_bytes bench_zve" C_PROGS= SEEDS="$(SEEDS)" DCACHE_INDEX_BITS=7 \
 		SIM_ARGS="+DIFFTEST=0 +VECTOR_BENCH"
 
 .PHONY: test-l3

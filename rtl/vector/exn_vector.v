@@ -22,13 +22,14 @@ module exn_vector (
     input [1:0] error,
     input [31:0] rdata
 );
-    localparam IDLE=3'd0, RUN=3'd1, WAIT_RESP=3'd2, DONE=3'd3, DIV_WAIT=3'd4;
+    localparam IDLE=3'd0, RUN=3'd1, WAIT_RESP=3'd2, DONE=3'd3, DIV_WAIT=3'd4,
+               PREP=3'd5, SCALE=3'd6;
     reg [2:0] state;
     reg [127:0] vr [0:31];
     reg [7:0] vtype_lo;
     reg vill;
     reg [6:0] cursor;
-    wire [6:0] pos = state == IDLE ? vstart : cursor;
+    wire [6:0] pos = cursor;
     wire [6:0] op = inst[6:0];
     wire [2:0] form = inst[14:12];
     wire [5:0] fn = inst[31:26];
@@ -249,20 +250,31 @@ module exn_vector (
     wire [1:0] dw = mem ? data_width : dst_width;
     wire [6:0] dst_pos = compress ? count[6:0] : reduce || insert ? 0 : pos;
     wire [4:0] field_offset = {2'b0,field} * {1'b0,data_regs};
-    wire [4:0] dest = vd + (mask_dest ? 0 : reg_offset(dst_pos[6:2],dw)) +
+    wire [4:0] dest = state == IDLE ? vd : vd + (mask_dest ? 0 : reg_offset(dst_pos[6:2],dw)) +
                       (mem && !whole_mem ? field_offset : 0);
-    wire [4:0] rhs_reg = vs1 + (reduce || compress || mask_logic ? 0 : reg_offset(pos[6:2],rhs_width));
+    // The read cursor can lead the mask, destination and fault position.
+    // Arithmetic streams never stall in RUN. Indexed memory advances the
+    // read cursor only after all fields of the current element complete.
+    wire stream = gather || slide || avg || scale || narrow || sat_op || frac_mul;
+    reg [6:0] lookahead;
+    wire [6:0] src_pos = stream || indexed ? lookahead : pos;
+    wire [4:0] rhs_reg = state == IDLE ? vs1 : vs1 +
+        (reduce || compress || mask_logic ? 0 : reg_offset(src_pos[6:2],rhs_width));
     wire [127:0] b = vr[rhs_reg], old = vr[dest];
-    wire [31:0] y0 = form[2] || vi ? scalar & width_mask : element(b,pos[3:0],rhs_width);
+    wire [31:0] y0 = form[2] || vi ? scalar & width_mask : element(b,src_pos[3:0],rhs_width);
     wire [31:0] offset = form == 6 ? 1 : vi ? {27'b0,vs1} : rs1;
     wire [31:0] gather_idx = vv ? y0 : vi ? {27'b0,vs1} : rs1;
     wire [31:0] position = {25'b0,pos};
-    wire [31:0] read_idx = gather ? gather_idx : !slide ? position :
-                           fn[0] ? position+offset : position-offset;
+    wire [31:0] indirect_idx = gather ? gather_idx :
+                               fn[0] ? {25'b0,lookahead}+offset : {25'b0,lookahead}-offset;
+    // Separate the index read from the data read. EX holds the instruction
+    // and scalar operands stable through all microsteps, including DONE.
+    reg [31:0] indirect_q;
+    wire [31:0] read_idx = gather || slide ? indirect_q : {25'b0,src_pos};
     wire slide_fill = slide && form == 6 && (fn[0] ? {1'b0,pos}+8'd1 == vl : pos == 0);
     wire outside = read_idx >= {24'b0,vlmax} || (slide && fn[0] && read_idx < position);
     wire [1:0] aw = indexed ? eew : src_width;
-    wire [4:0] lhs_reg = vs2 + (mask_source || extract ? 0 : reg_offset(read_idx[6:2],aw));
+    wire [4:0] lhs_reg = state == IDLE ? vs2 : vs2 + (mask_source || extract ? 0 : reg_offset(read_idx[6:2],aw));
     wire [127:0] a = vr[lhs_reg];
     // One non-trapping producer. Snapshot both operands, accumulator and
     // predicate so younger scalar instructions can reuse EX immediately.
@@ -361,16 +373,32 @@ module exn_vector (
     wire sign_y = widen && fn[3] ? (fn == 6'h3b || fn == 6'h3d || fn == 6'h3f) : fn[0];
     wire [31:0] wx = sign_x ? xs : x0;
     wire [31:0] wy = sign_y ? ys : y0;
-    wire [31:0] wide_result = fn[3] ? wx * wy + (fn[2] ? acc : 0) :
-                                       fn[1] ? wx - wy : wx + wy;
+    wire [31:0] wide_result = fn[1] ? wx - wy : wx + wy;
+
+    // One shared multiplier for serialized integer and fractional operations.
+    // Capture each element before multiplying. The final write overlaps DONE.
+    wire mul_pipe = (imul && !divide) || (widen && fn[3]);
+    wire swap_acc = !widen && (fn == 6'h29 || fn == 6'h2b);
+    reg signed [32:0] mx, my;
+    reg [31:0] addend;
+    reg mul_valid;
+    reg [4:0] mul_dest;
+    reg [3:0] mul_pos;
+    reg [127:0] mul_old;
+    wire [63:0] product = mx * my;
+    wire [31:0] product_hi = sew == 0 ? product[39:8] : sew == 1 ? product[47:16] : product[63:32];
+    wire high_mul = !widen && fn[5:2] == 9 && fn != 6'h25;
+    wire [31:0] mul_value = high_mul ? product_hi :
+        !widen && fn[1] ? addend - product[31:0] : addend + product[31:0];
+    wire [127:0] mul_updated = put(mul_old,mul_pos,dst_width,mul_value);
     // Fixed-point rounding uses the guard, sticky and retained low bits.
     wire [4:0] shift_mask = src_width == 0 ? 7 : src_width == 1 ? 15 : 31;
-    wire [4:0] distance = avg ? 1 : frac_mul ? shift_mask : y0[4:0] & shift_mask;
-    wire signed [63:0] frac_product = xs * ys;
+    wire [4:0] shift_distance = avg ? 1 : frac_mul ? shift_mask : y0[4:0] & shift_mask;
+    reg [4:0] distance;
     wire signed [63:0] sat_x = fn[0] ? {{32{xs[31]}},xs} : {32'b0,x0};
     wire signed [63:0] sat_y = fn[0] ? {{32{ys[31]}},ys} : {32'b0,y0};
     wire signed [63:0] sum = fn[1] ? sat_x-sat_y : sat_x+sat_y;
-    wire signed [63:0] scaled_input = avg ? sum : frac_mul ? frac_product : sat_x;
+    reg signed [63:0] scaled_input;
     wire signed [63:0] shifted = scaled_input >>> distance;
     wire [31:0] discarded = scaled_input[31:0] & ((32'd1 << distance)-1);
     wire [31:0] guard_bit = (32'd1 << distance) >> 1;
@@ -405,10 +433,6 @@ module exn_vector (
     // Scalar-width integer operations. The high half is extracted at SEW,
     // including the mixed signed/unsigned vmulhsu case.
     wire [4:0] shift = y0[4:0] & (sew == 0 ? 5'd7 : sew == 1 ? 5'd15 : 5'd31);
-    wire signed [32:0] mul_x = fn[1] ? {xs[31],xs} : {1'b0,x0};
-    wire signed [32:0] mul_y = fn[0] ? {ys[31],ys} : {1'b0,y0};
-    wire [63:0] product = mul_x * mul_y;
-    wire [31:0] product_hi = sew == 0 ? product[39:8] : sew == 1 ? product[47:16] : product[63:32];
     wire div_done;
     wire [31:0] quotient;
     wire active = vm || mask[pos];
@@ -421,16 +445,16 @@ module exn_vector (
     wire [32:0] carry_sum = (fn[1] ? {1'b0,x0}-{1'b0,y0} : {1'b0,x0}+{1'b0,y0}) +
                             (!vm && mask[pos] ? (fn[1] ? -33'd1 : 33'd1) : 0);
     wire carry_out = sew == 0 ? carry_sum[8] : sew == 1 ? carry_sum[16] : carry_sum[32];
-    wire clipped = sum > ceiling || sum < floor_val;
-    wire [31:0] sat_result = sum > ceiling ? ceiling[31:0] :
-                             sum < floor_val ? floor_val[31:0] : sum[31:0];
+    wire clipped = scaled_input > ceiling || scaled_input < floor_val;
+    wire [31:0] sat_result = scaled_input > ceiling ? ceiling[31:0] :
+                             scaled_input < floor_val ? floor_val[31:0] : scaled_input[31:0];
     reg [31:0] value;
     always @* begin
         if (reduce) value = active ? folded : seed;
         else if (whole_move) value = x0;
         else if (widen) value = wide_result;
         else if (ext) value = vs1[0] ? xs : x0;
-        else if (narrow && !fn[1]) value = fn[0] ? $unsigned(xs >>> distance) : x0 >> distance;
+        else if (narrow && !fn[1]) value = shifted[31:0];
         else if (avg || scale || narrow || frac_mul) value = fixed_result;
         else if (sat_op) value = sat_result;
         else if (carry) value = fn[0] ? {31'b0,carry_out} : carry_sum[31:0];
@@ -452,15 +476,6 @@ module exn_vector (
                 5: value = {31'b0,~(a[pos] & b[pos])};
                 6: value = {31'b0,~(a[pos] | b[pos])};
                 default: value = {31'b0,~(a[pos] ^ b[pos])};
-            endcase
-        end else if (mul) begin
-            case (fn)
-                6'h25: value = product[31:0];
-                6'h29: value = y0*acc+x0;
-                6'h2b: value = x0-y0*acc;
-                6'h2d: value = acc+x0*y0;
-                6'h2f: value = acc-x0*y0;
-                default: value = product_hi;
             endcase
         end else case (fn)
             0: value = x0+y0;
@@ -492,8 +507,11 @@ module exn_vector (
     // identifies the segment, so a restart may repeat its earlier fields.
     wire [31:0] field_bytes = {29'b0,field} << data_width;
     wire [31:0] stride = strided ? rs2 : {28'b0,fields} << data_width;
-    assign addr = rs1 + (indexed ? x0 : whole_mem ? position << data_width :
-                         position*stride) + field_bytes;
+    // Register the base before translation. Reuse the indexed address for
+    // every field and keep it stable for fault reporting and backpressure.
+    reg [31:0] base_addr;
+    wire [31:0] step = whole_mem ? 32'd1 << data_width : stride;
+    assign addr = base_addr + field_bytes;
     wire misaligned = (data_width == 1 && addr[0]) || (data_width == 2 && |addr[1:0]);
     wire [7:0] group_size = 8'd4 >> data_width;
     wire [7:0] group_end = {1'b0,pos}+group_size;
@@ -575,9 +593,43 @@ module exn_vector (
     wire advance = prefix_ready && !failed && (mem ? !active || returned :
                    !divide || !active || div_done);
     wire running = state == RUN || state == WAIT_RESP || state == DIV_WAIT;
-    wire write_foreground = running && advance && (mem ? !store && active : !pop && write_lane);
+    wire [2:0] first_step = stream || indexed ? PREP : RUN;
+    wire next_index = indexed && (state == PREP || (running && advance && !more_fields));
+    always @(posedge clk) begin
+        if (state == IDLE) base_addr <= rs1 + {25'b0,vstart} * step;
+        else if (next_index) base_addr <= rs1 + x0;
+        else if (running && advance && !more_fields && !indexed)
+            base_addr <= base_addr + (active && merged ? 32'd4 : step);
+
+        // Prime one element in PREP, two for fractional multiplication.
+        // Thereafter the pipeline consumes one element per cycle, including
+        // masked lanes. Reads past the tail never reach a write enable.
+        if (state == IDLE) lookahead <= vstart;
+        else if (stream || next_index) lookahead <= lookahead + 1'b1;
+        if (stream) begin
+            indirect_q <= indirect_idx;
+            distance <= shift_distance;
+            scaled_input <= frac_mul ? product : avg || sat_op ? sum : sat_x;
+        end
+
+        if (rst || finish) mul_valid <= 0;
+        else mul_valid <= state == RUN && mul_pipe && active;
+        if ((state == RUN && mul_pipe) || frac_mul) begin
+            mx <= swap_acc ? {1'b0,acc} :
+                  frac_mul || (widen ? sign_x : fn[1]) ? {xs[31],xs} : {1'b0,x0};
+            my <= frac_mul || (widen ? sign_y : fn[0]) ? {ys[31],ys} : {1'b0,y0};
+            addend <= swap_acc ? x0 : fn[2] && (widen || fn[3]) ? acc : 0;
+            mul_dest <= dest;
+            mul_pos <= dst_pos[3:0];
+            // A second element in the same register must preserve the
+            // preceding result even before it reaches the register file.
+            mul_old <= mul_valid && mul_dest == dest ? mul_updated : old;
+        end
+    end
+    wire write_foreground = running && advance && !mul_pipe && (mem ? !store && active : !pop && write_lane);
     always @(posedge clk) begin
         if (busy && p_last) vr[p_vd] <= p_updated;
+        else if (mul_valid) vr[mul_dest] <= mul_updated;
         else if (write_foreground) vr[dest] <= updated;
         if (accepted) merged_q <= merged;
         if (rst) begin
@@ -608,8 +660,10 @@ module exn_vector (
                     vl <= bad_type ? 0 : avl < {24'b0,max_vl} ? avl[7:0] : max_vl;
                     state <= DONE;
                 end else state <= fast || extract || (insert && vstart != 0) ||
-                                  {1'b0,vstart} >= limit ? DONE : RUN;
+                                  {1'b0,vstart} >= limit ? DONE : first_step;
             end
+            PREP: state <= frac_mul ? SCALE : RUN;
+            SCALE: state <= RUN;
             RUN, WAIT_RESP, DIV_WAIT: begin
                 if (failed) begin
                     if (fof && pos != 0) vl <= {1'b0,pos};

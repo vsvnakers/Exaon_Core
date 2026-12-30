@@ -14,7 +14,7 @@ docker run --rm --network=none exaon-int8:dev make bench-int8 bench-vector
 
 ## 指令和接口
 
-开启 `EXN_VECTOR`。下表的标准操作按 [RISC-V V 规范](https://docs.riscv.org/reference/isa/unpriv/v-st-ext.html)使用对应的向量、标量或立即数形式，ELEN 限制为 32。新增的混合宽度、归约和定点通路每拍处理一个元素。当前按元素位置选择目的寄存器并写回。
+开启 `EXN_VECTOR`。下表的标准操作按 [RISC-V V 规范](https://docs.riscv.org/reference/isa/unpriv/v-st-ext.html)使用对应的向量、标量或立即数形式，ELEN 限制为 32。混合宽度、归约和定点通路在流水线填满后每拍处理一个元素。定点缩放和饱和指令有一拍准备开销，分数乘法需要两拍。详见[向量时序优化](../../docs/vector.md#向量关键路径优化)。
 
 | 操作 | 指令及限制 |
 |---|---|

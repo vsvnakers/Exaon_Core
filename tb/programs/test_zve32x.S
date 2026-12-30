@@ -113,6 +113,82 @@ _start:
     vrem.vx v3, v2, t2
     vmv.x.s t1, v3
     bnez t1, fail
+
+    # Widen into v8:v9 with v9 also serving as the narrow source. Cross
+    # the register boundary, leave a masked hole and consume the last write.
+    li a0, 6
+    vsetivli zero, 16, e8, m1, tu, mu
+    vmv.v.i v8, 1
+    vmv.v.i v9, 1
+    vid.v v2
+    vmsne.vi v0, v2, 10
+    li t2, 3
+    li t0, 6
+    csrw vstart, t0
+    vwmacc.vx v8, t2, v9, v0.t
+    vse16.v v8, (a2)
+    li t0, 0
+2:  li t1, 257
+    li t2, 6
+    bltu t0, t2, 3f
+    li t2, 10
+    beq t0, t2, 3f
+    addi t1, t1, 3
+3:  slli t2, t0, 1
+    add t2, a2, t2
+    lhu t3, 0(t2)
+    bne t1, t3, fail
+    addi t0, t0, 1
+    li t2, 16
+    bne t0, t2, 2b
+
+    # Start partway through a reverse traversal. Skipped elements must
+    # still advance the address, and inactive destinations stay undisturbed.
+    li a0, 7
+    vsetivli zero, 8, e16, m1, tu, mu
+    vid.v v2
+    vmsne.vi v0, v2, 4
+    vmv.v.i v4, -1
+    addi t0, a1, 14
+    li t1, -2
+    li t2, 3
+    csrw vstart, t2
+    vlse16.v v4, (t0), t1, v0.t
+    vse16.v v4, (a2)
+    lw t0, 4(a2)
+    li t1, 0x0004ffff
+    bne t0, t1, fail
+    lw t0, 8(a2)
+    li t1, 0x0002ffff
+    bne t0, t1, fail
+    lw t0, 12(a2)
+    li t1, 1
+    bne t0, t1, fail
+
+    # Each indexed segment reuses its offset for both fields. The read
+    # cursor must not slip across a mask hole, a stall or a restart.
+    li a0, 8
+    vsll.vi v2, v2, 2
+    vmv.v.i v4, -1
+    vmv.v.i v5, -1
+    li t2, 3
+    csrw vstart, t2
+    vloxseg2ei16.v v4, (a1), v2, v0.t
+    vsseg2e16.v v4, (a2)
+    lw t0, 8(a2)
+    li t1, -1
+    bne t0, t1, fail
+    lw t0, 16(a2)
+    bne t0, t1, fail
+    lw t0, 12(a2)
+    li t1, 0x00070006
+    bne t0, t1, fail
+    lw t0, 20(a2)
+    li t1, 0x000b000a
+    bne t0, t1, fail
+    lw t0, 28(a2)
+    li t1, 0x000f000e
+    bne t0, t1, fail
     li a0, 0
 fail:
     ebreak
