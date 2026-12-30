@@ -4,6 +4,25 @@
 _start:
     la t0,m_fault
     csrw mtvec,t0
+    # Default-deny in effective S mode, including warm data.
+    la s3,cell
+    ld t1,0(s3)
+    li s2,5
+    la s4,pmp_deny
+    la s5,pmp_continue
+    li t0,0x20800
+    csrs mstatus,t0
+pmp_deny:
+    ld t1,0(s3)
+    j fail
+pmp_continue:
+    li t0,0x20000
+    csrc mstatus,t0
+    # Last priority NAPOT region grants S and U access.
+    li t0,-1
+    csrw pmpaddr15,t0
+    li t0,0x1f00000000000000
+    csrw pmpcfg2,t0
     # Upper word of the 64-bit bus. A UART THRE interrupt is source 1.
     li t0,0x10000000
     li t1,0x56

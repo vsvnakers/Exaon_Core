@@ -26,6 +26,9 @@ module exn_pipe64 #(
     output [63:0] debug_a0,
     input [63:0] timer,
     input mtip,msip,meip,seip,
+    input [63:12] page,
+    input machine,execute,protect_write,
+    output allow,locked,
     output [63:0] satp,status,
     output [1:0] priv,
     output flush,translation_flush,invalidate,
@@ -36,8 +39,13 @@ module exn_pipe64 #(
     wire short0=fetch_data[1:0]!=3;
     wire [31:0] tail=short0 ? fetch_data[47:16] : fetch_data[63:32];
     wire short1=tail[1:0]!=3;
+`ifdef EXN_RV64_FD
+    exn_rvcd64 expand0(fetch_data[15:0],c0,bad0);
+    exn_rvcd64 expand1(tail[15:0],c1,bad1);
+`else
     exn_rvc_dec #(.XLEN(64)) expand0(fetch_data[15:0],c0,bad0);
     exn_rvc_dec #(.XLEN(64)) expand1(tail[15:0],c1,bad1);
+`endif
     wire [31:0] i0=short0 ? c0 : fetch_data[31:0];
     wire [31:0] i1=short1 ? c1 : tail;
     function simple;
@@ -160,7 +168,21 @@ module exn_pipe64 #(
     wire [63:0] c=forward(second[19:15],xc),d=forward(second[24:20],xd);
     wire legal,jump,writes,load,store,divide,taken,legal2,taken2,writes2;
     wire [63:0] alu,alu2,div_a,div_b,quotient;
-    exn_lane64 lane0(inst,xpc,a,b,legal,jump,writes,load,store,divide,taken,alu,div_a,div_b);
+    wire int_legal,int_writes,int_load,int_store;
+    exn_lane64 lane0(inst,xpc,a,b,int_legal,jump,int_writes,int_load,int_store,divide,taken,alu,div_a,div_b);
+    wire fp_load,fp_store,fp_op,fp_to_x,fp_ready;
+    wire [63:0] fp_value,fp_src;
+    wire fp=fp_load || fp_store || fp_op;
+    assign load=int_load || fp_load;
+    assign store=int_store || fp_store;
+    assign legal=int_legal || fp;
+    assign writes=int_writes || (fp_op && fp_to_x);
+    wire mfp=mv && mload && mi[6:0]==7'h07;
+`ifndef EXN_RV64_FD
+    assign {fp_load,fp_store,fp_op,fp_to_x,fp_ready}=5'b00001;
+    assign fp_value=0;
+    assign fp_src=0;
+`endif
     /* verilator lint_off PINCONNECTEMPTY */
     exn_lane64 lane1(.insn(second),.pc(pc1),.a(c),.b(d),.legal(legal2),.jump(),.writes(writes2),.load(),.store(),.divide(),.branch_taken(taken2),.alu(alu2),.div_a(),.div_b());
     /* verilator lint_on PINCONNECTEMPTY */
@@ -168,7 +190,8 @@ module exn_pipe64 #(
         (inst[31:27]==0 || inst[31:27]==1 || (inst[31:27]==2 && inst[24:20]==0) ||
          inst[31:27]==3 || inst[31:27]==4 || inst[31:27]==8 || inst[31:27]==12 ||
          inst[31:27]==16 || inst[31:27]==20 || inst[31:27]==24 || inst[31:27]==28);
-    wire [63:0] addr=amo ? a : alu;
+    wire [63:0] fp_addr=a+{{52{inst[31]}},inst[31:25],fp_store ? inst[11:7] : inst[24:20]};
+    wire [63:0] addr=amo ? a : (fp_load || fp_store) ? fp_addr : alu;
     wire misaligned=(load || store || amo) && |(addr[2:0] & ((3'd1<<f[1:0])-1'b1));
     // The single buffered write owns its commit slot until B. Only
     // side-effect-free younger groups may enter MEM/MR in the meantime.
@@ -177,7 +200,7 @@ module exn_pipe64 #(
     wire hold_wb=sb_wb && !store_done;
     wire memory_wait=(data_valid && !data_ready) || hold_wb;
     wire [4:0] dest=mi[11:7];
-    wire load_use=fast_load && xv && dest!=0 &&
+    wire load_use=fast_load && mw && xv && dest!=0 &&
         ((op!=7'h37 && op!=7'h17 && op!=7'h6f && inst[19:15]==dest) ||
          ((op==7'h23 || op==7'h33 || op==7'h3b || op==7'h63 || op==7'h2f) && inst[24:20]==dest) ||
          (two && ((second[6:0]!=7'h37 && second[6:0]!=7'h17 && second[19:15]==dest) ||
@@ -185,8 +208,11 @@ module exn_pipe64 #(
     wire trap,sys_redirect;
     wire control=jump || op==7'h63 || (two && second[6:0]==7'h63);
     wire defer=xv && (store_push || sb_mr) &&
-               (trap || control || divide || op==7'h73 || op==7'h0f || (two && !legal2));
-    wire interlock=memory_wait || load_use || defer;
+               (trap || control || fp || divide || op==7'h73 || op==7'h0f || (two && !legal2));
+    // instret is sampled before the CSR itself retires, after all older groups.
+    wire count_wait=xv && op==7'h73 && (inst[31:20]==12'hb02 || inst[31:20]==12'hc02)
+                    && (mv || |valid);
+    wire interlock=count_wait || memory_wait || load_use || defer || (mfp && xv && (fp || op==7'h73));
     wire mfault=store_error || (data_valid && data_ready && data_fault);
     reg dividing;
     wire div_done;
@@ -200,25 +226,39 @@ module exn_pipe64 #(
     /* verilator lint_on UNUSEDSIGNAL */
     wire [63:0] mul_result=op==7'h3b ? {{32{product[31]}},product[31:0]} :
                            f==0 ? product[63:0] : product[127:64];
-    wire execution_ready=(!divide || div_done) && (!multiply || mul_ready);
+    wire execution_ready=fp_ready && (!divide || div_done) && (!multiply || mul_ready);
     wire issue=start && execution_ready;
+`ifdef EXN_RV64_FD
+    wire [2:0] frm;
+    wire [4:0] fp_flags;
+    wire fp_dirty;
+    exn_fp64 fpu(.clk(clk),.rst(rst),.inst(inst),.enable(|status[14:13]),.x(a),.frm(frm),
+        .start(start),.commit(issue && !trap),.load_commit(mfp && !memory_wait && !mfault),
+        .loaded(mem[133:70]),.single_load(mf==2),.load_rd(dest),
+        .load(fp_load),.store(fp_store),.compute(fp_op),.to_x(fp_to_x),.ready(fp_ready),
+        .dirty(fp_dirty),.accrued(fp_flags),.result(fp_value),.store_value(fp_src));
+`endif
     wire [63:0] target,csr_value;
     wire [3:0] trap_cause;
     wire [63:0] trap_pc=store_error ? sb_pc : mfault ? mpc : xpc;
     wire write_fault=mstore || (mamo && mi[31:27]!=2);
     wire [3:0] fault_code=store_error ? 4'd7 : mfault ? (data_access ? (write_fault ? 7 : 5) : (write_fault ? 15 : 13)) :
         pf ? (access ? 1 : 12) : bad || (!legal && !amo && op!=7'h73) ? 2 :
-        misaligned ? (store || (amo && inst[31:27]!=2) ? 6 : 4) : 0;
+        misaligned && amo ? (inst[31:27]==2 ? 5 : 7) : misaligned ? (store ? 6 : 4) : 0;
     exn_priv64 #(.ENABLED(PRIV)) priv_unit(
         .clk(clk),.rst(rst),.fire(issue || mfault),.pc(trap_pc),.inst(inst),.a(a),
         .fault(fault_code),.fault_addr(store_error ? sb_addr : mfault ? maddr : pf ? xpc+(split ? 64'd2 : 0) : addr),
         .timer(timer),.mtip(mtip),.msip(msip),.meip(meip),.seip(seip),
+`ifdef EXN_RV64_FD
+        .fp_dirty(fp_dirty),.fp_flags(fp_flags),.frm(frm),
+`endif
+        .page(page),.machine(machine),.execute(execute),.store(protect_write),.allow(allow),.locked(locked),
         .retire(retire),.dual(dual),.priv(priv),.satp(satp),.status(status),
         .trap(trap),.trap_cause(trap_cause),.target(target),.redirect(sys_redirect),.value(csr_value));
     wire replay_tail=two && !legal2;
     wire fence=op==7'h0f;
     assign translation_flush=issue && op==7'h73 &&
-        ((f==0 && inst[31:25]==9) || (f!=0 && inst[31:20]==12'h180));
+        ((f==0 && inst[31:25]==9) || (f!=0 && (inst[31:20]==12'h180 || inst[31:25]==7'h1d)));
     assign invalidate=issue && fence && f==1;
     wire resolved_taken=jump || taken || (two && taken2 && legal2);
     wire [63:0] branch_pc=jump || op==7'h63 ? {alu[63:1],1'b0} : alu2;
@@ -281,10 +321,10 @@ module exn_pipe64 #(
             end
             if(start && divide) dividing<=!div_done;
             if(issue) begin
-                mpc<=xpc; mi<=inst; maddr<=addr; msrc<=b;
+                mpc<=xpc; mi<=inst; maddr<=addr; msrc<=fp_store ? fp_src : b;
                 mload<=load; mstore<=store; mamo<=amo;
                 mw<=writes || amo || (op==7'h73 && f!=0);
-                mvalue<=jump ? pc1 : op==7'h73 ? csr_value :
+                mvalue<=fp_op ? fp_value : jump ? pc1 : op==7'h73 ? csr_value :
                     multiply ? mul_result : divide ? (op==7'h3b ? {{32{quotient[31]}},quotient[31:0]} : quotient) : alu;
                 mpair<=two && legal2;
                 mw2<=two && legal2 && writes2;

@@ -39,6 +39,7 @@ module exn_core64 #(
         .data_ready(data_ready),.data_fault(data_fault),.data_access(data_access),
         .data_rdata(data_rdata),.atomic_op(atomic_op),.halted(halted),.cause(cause),
         .debug_a0(debug_a0),.timer(timer),.mtip(mtip),.msip(msip),.meip(meip),.seip(seip),
+        .page(52'd0),.machine(1'b1),.execute(1'b0),.protect_write(1'b0),.allow(),.locked(),
         .satp(satp),.status(status),.priv(priv),.flush(flush),
         .translation_flush(translation_flush),.invalidate(invalidate),
         .retire(retire),.dual(dual),.user_retire(user_retire));

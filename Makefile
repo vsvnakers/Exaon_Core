@@ -349,3 +349,10 @@ docker-test-linux64: rv64-sim-image
 .PHONY: compare-rv64
 compare-rv64: compare-programs
 	RV_PREFIX="$(RV_PREFIX)" JOBS="$(or $(JOBS),5)" bash flows/rv64/perf/compare.sh
+
+.PHONY: test-rv64-gc test-rv64-act
+test-rv64-gc:
+	TOOLCHAIN="$(TOOLCHAIN)" LLVM_BIN="$(LLVM_BIN)" RV_PREFIX="$(RV_PREFIX)" bash flows/rv64/gc.sh
+
+test-rv64-act: test-rv64-gc
+	JOBS="$(or $(JOBS),5)" python3 flows/rv64/act.py $(ACT_ARGS)

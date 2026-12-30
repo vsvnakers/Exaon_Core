@@ -14,6 +14,8 @@ module cv (
     input logic [64-1:0] m_axi_rdata
 );
     wire arid,awid;
+    longint unsigned timer;
+    always @(posedge clk) timer<=rst_n ? timer+1 : 0;
     assign m_axi_arid={4'b0,arid};
     assign m_axi_awid={4'b0,awid};
     exn_axi64 #(
@@ -28,7 +30,7 @@ module cv (
         ,.PREFETCH(0)
 `endif
     ) dut(
-        .clk(clk),.rst(!rst_n),.timer('0),.mtip('0),.msip('0),.meip('0),.seip('0),
+        .clk(clk),.rst(!rst_n),.timer(timer),.mtip('0),.msip('0),.meip('0),.seip('0),
         .arid(arid),.awid(awid),.rid(m_axi_rid[0]),.bid(m_axi_bid[0]),
         .arprot(),.awprot(),.arlock(),.awlock(),.arcache(),.awcache(),.arqos(),.awqos(),
         .pc(),.priv(),.retire(),.dual(),.user_retire(),
@@ -57,6 +59,10 @@ module cv (
         .wdata(m_axi_wdata),
         .wstrb(m_axi_wstrb),
         .rdata(m_axi_rdata));
+`ifdef TRACE_ACT
+    always @(posedge clk) if (dut.cpu.priv_unit.fire && dut.cpu.trap)
+        $display("trap pc=%x priv=%x insn=%x cause=%x val=%x", dut.cpu.trap_pc, dut.priv, dut.cpu.inst, dut.cpu.trap_cause, dut.cpu.priv_unit.tval);
+`endif
 `ifdef PROFILE
     // Follow the two mcycle reads in port.c, excluding boot and mailbox writes.
     bit measuring;

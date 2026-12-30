@@ -40,7 +40,8 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
     reg [1:0] beat_no;
     wire done=state==DONE || critical;
     wire ram=pa>=64'h80000000;
-    wire i_probe=state==LOOKUP && !is_data && ram && !killed;
+    wire allow,locked;
+    wire i_probe=allow && state==LOOKUP && !is_data && ram && !killed;
     wire i_hit,i_selected,d_selected;
     wire [63:0] i_word;
     wire burst=ram && (!is_data || !atom[5]);
@@ -78,6 +79,8 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
         .fast_data(words),.fast_load(fast_load),.store_push(store_push),
         .store_done(store_done),.store_error(store_error),
         .data_ready((done && is_data) || fast_load || store_push),.data_fault(done && failed),.data_access(access_error),.data_rdata(answer),.atomic_op(atom),
+        .page(pa[63:12]),.machine(state!=WALK && mode==3),.execute(state!=WALK && !is_data),
+        .protect_write(state!=WALK && write_req),.allow(allow),.locked(locked),
         .satp(satp),.status(status),.priv(priv),.flush(),.translation_flush(shoot),.invalidate(invalidate),
         .retire(retire),.dual(dual),.user_retire(user_retire),.halted(),.cause(),.debug_a0(),
         .timer(timer),.mtip(mtip),.msip(msip),.meip(meip),.seip(seip));
@@ -103,9 +106,9 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
 
     // A bare data request can read its SRAM in IDLE. Translated loads
     // select the physical index after the walker or TLB resolves bit 12.
-    wire bare_data=(priv==3 && (!status[17] || status[12:11]==3)) || satp[63:60]!=8;
+    wire bare_data=(priv==3 && (!status[17] || status[12:11]==3)) && !locked;
     wire direct=state==IDLE && dr && bare_data;
-    wire probe=state==XLATE && is_data && hit && access_ok;
+    wire probe=state==XLATE && is_data && (!translate || (hit && access_ok));
     wire d_hit;
     wire cached=ram && d_hit;
     // A speculative SRAM read has no external side effects. Only a matching
@@ -121,7 +124,7 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
     wire early_hit=preview_valid && preview_addr==da[63:3] &&
                    da>=64'h80000000 && d_hit;
     assign fast_load=dr && !atom[5] && !(|ds) &&
-        ((direct && early_hit) || (state==LOOKUP && is_data && cached));
+        ((direct && early_hit) || (state==LOOKUP && allow && is_data && cached));
     // Present AW and W together on admission. Retain each channel's
     // payload independently until handshake, then wait for a precise B.
     reg buffered;
@@ -141,7 +144,7 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
         .clk(clk),.clear(rst || (ack && !write_ok)),.lookup((direct && !fast_load) || probe || preview),
         .fill(read_fill || (write_ok && update_line)),
         .last(final_beat || write_ok),.way(fill_way),.selected(d_selected),
-        .addr(preview ? guess[63:3] : direct ? da[63:3] : probe ? {8'b0,ppn[ti],va[11:3]} : line_addr),
+        .addr(preview ? guess[63:3] : direct ? da[63:3] : probe ? (translate ? {8'b0,ppn[ti],va[11:3]} : va[63:3]) : line_addr),
         .data(read_fill ? rdata : merged),.word(words),.hit(d_hit));
     reg reserved,reserved_word;
     reg [63:0] reservation;
@@ -169,7 +172,7 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
     assign arprot={state!=WALK && !is_data,1'b0,state==WALK || privileged};
     assign awprot={2'b0,store_push ? (priv==3 && status[17] ? status[12:11]!=0 : priv!=0) : privileged};
     assign araddr=state==WALK || narrow ? pa : {pa[63:3],3'b0};
-    assign arvalid=state==WALK || state==READ;
+    assign arvalid=(state==WALK && allow) || state==READ;
     assign rready=state==PTE || state==RESP || state==TAIL;
     assign awaddr=store_push ? {da[63:3],3'b0} : ram ? {pa[63:3],3'b0} : pa;
     assign awvalid=store_push || (state==WRITE && !sent_aw);
@@ -237,7 +240,8 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
                         level<=2; state<=WALK;
                     end
                 end
-                WALK: if(arready) state<=PTE;
+                WALK: if(!allow) begin reject; access_error<=1; end
+                      else if(arready) state<=PTE;
                 PTE: if(rvalid) begin
                     if(|rresp || rid || !rlast) begin reject; access_error<=1; end
                     else if(!rdata[0] || (!rdata[1] && rdata[2]) || |rdata[63:54]) reject;
@@ -256,7 +260,7 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
                 LOOKUP: begin
                     fill_way<=d_selected;
                     update_line<=cached;
-                    if((is_data && atom[5] && !ram) || (!is_data && !ram && pa[63:12]!=1)) begin reject; access_error<=1; end
+                    if(!allow || (is_data && atom[5] && !ram) || (!is_data && !ram && pa[63:12]!=1)) begin reject; access_error<=1; end
                     else if(!is_data) state<=killed ? IDLE : ram ? ITAG : READ;
                     else if(write_req && (!atom[5] || atom[4:0]==3)) begin
                         reserved<=0;

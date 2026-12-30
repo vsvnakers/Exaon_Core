@@ -29,6 +29,14 @@ module exn_lane64(
     wire taken;
     exn_branch #(.XLEN(64)) branch(a,b,f,taken);
 
+    wire zb;
+    wire [63:0] zb_value;
+`ifdef EXN_RV64_NO_B
+    assign zb=0;
+    assign zb_value=0;
+`else
+    exn_zb64 bitops(op,insn[31:25],insn[24:20],f,a,b,zb,zb_value);
+`endif
     always @* begin
         case (op)
             7'h37,7'h17,7'h6f: legal = 1;
@@ -45,6 +53,7 @@ module exn_lane64(
                                 (f == 5 && normalized[31:25] == 7'h20)));
             default: legal = 0;
         endcase
+        if(zb) legal=1;
     end
 
     wire [63:0] rhs = use_imm ? imm : b;
@@ -61,5 +70,5 @@ module exn_lane64(
     assign div_a = word_op ? {{32{!f[0] && a[31]}},a[31:0]} : a;
     assign div_b = word_op ? {{32{!f[0] && b[31]}},b[31:0]} : b;
     assign branch_taken = op == 7'h63 && taken;
-    assign alu = word_op ? {{32{raw[31]}},raw[31:0]} : raw;
+    assign alu = zb ? zb_value : word_op ? {{32{raw[31]}},raw[31:0]} : raw;
 endmodule

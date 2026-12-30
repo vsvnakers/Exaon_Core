@@ -6,11 +6,13 @@ rtl/core/exn_div.v
 rtl/core/exn_imm_gen.v
 rtl/core/exn_regfile.v
 rtl/core/exn_rvc_dec.v
+rtl/rv64/exn_pmp64.v
 rtl/rv64/exn_priv64.v
 rtl/rv64/exn_l1_64.v
 rtl/rv64/exn_fetch64.v
 rtl/rv64/exn_btb64.v
 rtl/rv64/exn_ftq64.v
+rtl/rv64/exn_zb64.v
 rtl/rv64/exn_lane64.v
 rtl/rv64/exn_pipe64.v
 rtl/rv64/exn_axi64.v
