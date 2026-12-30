@@ -1,3 +1,4 @@
+rtl/cache/exn_sram_bank.v
 rtl/core/exn_alu.v
 rtl/core/exn_branch.v
 rtl/core/exn_decoder.v
@@ -5,4 +6,7 @@ rtl/core/exn_div.v
 rtl/core/exn_imm_gen.v
 rtl/core/exn_regfile.v
 rtl/core/exn_rvc_dec.v
+rtl/rv64/exn_priv64.v
+rtl/rv64/exn_lane64.v
 rtl/rv64/exn_core64.v
+rtl/rv64/exn_axi64.v

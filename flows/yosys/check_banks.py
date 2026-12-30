@@ -9,8 +9,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def check(directory, top, source, params, width, depth, tags=None, count=4):
-    script = (f'read_verilog -sv "{ROOT}/rtl/cache/exn_sram_bank.v" "{ROOT}/rtl/cache/exn_data_bank.v" "{ROOT}/rtl/{source}"; '
-              f"chparam {params} {top}; hierarchy -check -top {top}; "
+    if source.endswith(".f"):
+        files = (ROOT / "rtl" / source).read_text().split()
+    else:
+        files = ["rtl/cache/exn_sram_bank.v", "rtl/cache/exn_data_bank.v", f"rtl/{source}"]
+    inputs = " ".join(f'"{ROOT / name}"' for name in files)
+    configure = f"chparam {params} {top}; " if params else ""
+    script = (f"read_verilog -sv {inputs}; {configure}hierarchy -check -top {top}; "
               "proc; flatten; opt; memory -nomap; opt; check -assert; write_json banks.json")
     subprocess.run([os.environ.get("YOSYS", "yosys"), "-q", "-p", script],
                    cwd=directory, check=True)
@@ -35,6 +40,7 @@ def check(directory, top, source, params, width, depth, tags=None, count=4):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
+        check(Path(tmp), "exn_axi64", "rv64/filelist.f", "", 32, 512)
         for bits in (7, 8):
             check(Path(tmp), "exn_icache", "cache/exn_icache.v",
                   f"-set INDEX_BITS {bits} -set BURST_ENABLE 1", 32, 2 << bits)
