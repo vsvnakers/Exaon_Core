@@ -1,0 +1,5 @@
+block,stage,period_ns,mapped_um2,area_um2,setup_ns,hold_ns,tns_ns,passed
+prf,closed,4.0,10730.174,11253,1.4596,0.116,0.0,1
+prf-dense,closed,4.0,52588.2,57437,1.1314,0.114,0.0,1
+x1-select,closed,4.0,6979.308,7319,0.4913,0.1073,0.0,1
+prf-array,closed,4.0,258522.208,282978,0.0448,0.1137,0.0,1
