@@ -2,7 +2,7 @@
 
 `dev` 以 RV64 为主。默认纯 Verilog 配置使用 RV64IMAC、Zicsr、Zifencei、Zicntr、Zba、Zbb、Zbs 和 Sv39。定义 `EXN_RV64_NO_B` 可去掉三组位操作。可选 SystemVerilog 配置增加 F、D、Zcd。两种配置都能运行 OpenSBI 和 Linux 6.6，分别验证静态 LP64 和 LP64D 用户程序。RV32 只做兼容维护。历史版本见 [rv32-v1.0](../../docs/versions.md)。
 
-本文介绍 P4 系统核。实验性的 [X1 四至八宽乱序整数核](../x1/README.md) 复用整数执行单元，使用独立顶层和回归入口。下面的 Linux、PMP、Sv39 和浮点结果只适用于 P4。
+本文介绍 P4 系统核。[Exaon Quasar](../x1/README.md) 的第一代实现 X1 是实验性的四至八宽乱序核，复用 P4 的整数执行单元和可选 CVFPU。Quasar 也可以通过 `EXN_X1_SYSTEM` 复用这里的特权模块、SoC 和镜像，入口见[系统接口与复现](../x1/README.md#系统接口与复现)。下面的 Linux、PMP、Sv39 和浮点结果只适用于 P4。
 
 ## 从仓库根目录复现
 

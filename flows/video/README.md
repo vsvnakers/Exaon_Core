@@ -82,7 +82,7 @@ make test-warp WARP_RTL=build/warp-base/exn_warp_load.sv WARP_ARGS=+BASELINE
 make test-warp
 ```
 
-下一步把合并器扩为多组在途请求，支持乱序返回和分银行共享存储，再接入带就绪记分牌的 SIMT 调度器和向量执行单元。建议先测连续加载、转置和归约，再测 FP16 输入、FP32 累加的分块 GEMM。以 [A100 的 SM](https://docs.nvidia.com/cuda/ampere-tuning-guide/) 为参照时，同步记录精度、误差、有效数据量、驻留工作集、频率、面积、功耗以及每周期和每秒的有效工作量。单 CTA 延迟、单 SM 饱和吞吐和整卡平均每 SM 吞吐分列。当前没有可执行算子的计算核心或 A100 实测结果。
+下一步把合并器扩为多组在途请求，支持乱序返回和多 Bank 共享存储，再接入带就绪记分牌的 SIMT 调度器和向量执行单元。建议先测连续加载、转置和归约，再测 FP16 输入、FP32 累加的分块 GEMM。以 [A100 的 SM](https://docs.nvidia.com/cuda/ampere-tuning-guide/) 为参照时，同步记录精度、误差、有效数据量、驻留工作集、频率、面积、功耗以及每周期和每秒的有效工作量。单 CTA 延迟、单 SM 饱和吞吐和整卡平均每 SM 吞吐分列。当前没有可执行算子的计算核心或 A100 实测结果。
 
 ## 面积和时序
 

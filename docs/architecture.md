@@ -14,30 +14,57 @@ The [P4 RV64 core](../flows/rv64/README.md) remains the default system design. I
 
 The [performance report](../flows/rv64/perf/README.md) separates same-clock IPC from physical timing. The [integration guide](../flows/rv64/README.md) covers reset, protection, bus errors and LP64D boot.
 
-### Experimental RV64 out-of-order core
+### Exaon Quasar RV64 out-of-order core
 
-[X1](../flows/x1/README.md) runs bare-metal integer programs. Its separate file list reuses the existing RV64 integer lane, compressed decoder and divider. The four-wide configuration uses a 64-entry ROB. The six- and eight-wide configurations use a 256-entry ROB and a 256-entry physical register file.
+[Exaon Quasar](../flows/x1/README.md) is an experimental RV64 CPU microarchitecture. X1, its first implementation, has separate bare-metal and Linux profiles. Both support RV64IMAC, Zba/Zbb/Zbs and optional F/D and Zcd. The diagram shows the eight-wide bare-metal profile. The [X1 file list](../rtl/x1/filelist.f) defines the core, which reuses the existing RV64 integer lane, compressed decoder and divider. The four-wide configuration uses a 64-entry ROB. The six- and eight-wide configurations use a 256-entry ROB and a 256-entry physical register file.
 
 ```mermaid
 flowchart LR
   I[64 KiB I-cache] --> F[Fetch and expand RVC]
   F --> Q[64 fetch groups]
   Q --> R[Rename and checkpoint]
-  R --> W[Age-ordered issue window]
-  W --> E[Integer lanes and mul/div]
-  W --> L[Load and store address generation]
-  L --> D[64 KiB D-cache]
+  R --> B[Banked ROB backing records]
+  B --> W[Head window and completion state]
+  R -->|Direct insertion| W
+  W --> S[Class limits and cluster selection]
+  S --> RR[Register read, 16 banks of 2R1W]
+  RR --> E[Integer lanes and mul/div]
+  RR -->|Next set| D[64 KiB synchronous D-cache]
+  RR --> L[Address and store forwarding]
+  RR -->|Isolated ROB head| X[Atomics and serial FP]
+  W --> FQ[FP rename and issue]
+  FQ --> FP[Pipelined CVFPU]
+  FP -->|Tag and result| FQ
+  FP -->|Result and flags| C
+  L -->|FP load| FQ
+  X -->|Load port 0| D
+  X -->|Ordered writes| A
+  X --> C
+  RR -->|Retry| W
+  E -->|Result bypass| RR
+  D -->|Validate or retry| L
   D --> M[16 shared miss records]
   I --> M
   M --> A[AXI RAM or L2 and shared L3]
   E --> C[In-order ROB commit]
   L --> C
-  C -->|Store at head| A
+  C -->|Irrevocable store| A
   C -->|Trap or load replay| R
-  E -->|Branch recovery| F
+  RR -->|Early conditional redirect| F
+  E -->|Checkpoint recovery| R
 ```
 
-The speculative map can be restored at branch resolution. A fault or an ordering violation at the ROB head restores the committed map. A write reaches the bus only from the head, with separate AW and W handshakes and retirement after a successful B response. The machine-mode profile has no address translation or device coherence. Physical SRAM and timing results for P4 apply only to P4.
+The eight-wide ROB keeps immutable rename records in eight 1R1W Banks. Its oldest 48 entries form the active window. Completion, exception, forwarding and replay state live only in that window. Absolute slot IDs identify in-flight results as the window advances. Only a branch in EX restores the speculative map. An accepted conditional branch can redirect fetch from RR one cycle earlier.
+
+A physical register Bank has two reads, one write and a one-entry buffer for a second result. An extra result bypasses immediately and drains on the next edge. EX and multiply returns reserve separate cycles. A blocked divider retains its result. A failed wakeup or port request leaves the consumer eligible for retry.
+
+Both L1 data arrays use synchronous single-port memories. Fetch looks ahead one set and RR launches the data read. EX checks the address, port availability and byte forwarding. A store can launch as its entire older prefix retires. AW and W are held independently until accepted. Retirement still requires a successful B response. A fault or ordering violation restores the committed map. The [head execution unit](../rtl/x1/x1_serial.sv) implements LR/SC and all nine AMO operations in W and D widths. It drains earlier requests for every aq/rl combination, prevents younger issue and defers interrupts until the operation completes. The reservation matches the physical address and width. SC consumes it. Successful overlapping writes and trap recovery clear it. Only one hart may write RAM. The bare-metal shared cache exposes a read-only device port. Neither profile implements inter-master exclusion.
+
+With `X1_FD=1`, the [FP issue window](../rtl/x1/x1_fp_queue.sv) renames destinations using ROB tags. Ready add, subtract, multiply and fused operations can use the pipelined [CVFPU](../rtl/rv64/exn_fp64.sv). Consumers can use a returning result before retirement. The committed 32 × 64-bit FP file, flags and FS state change only at retirement. Division, square root, conversions and comparisons still serialize. Enable mstatus.FS before using FP instructions or CSRs.
+
+The [system CPU](../rtl/x1/x1_axi64.sv) uses a single ordered LSU, 16 KiB per L1, a shared 32-entry [Sv39 TLB and walker](../rtl/x1/x1_mmu.sv) and the P4 privilege block. Instruction and data accesses use PMP. A missing A or D bit raises a page fault when the access requires it. The two-wide and eight-wide configurations share the same memory path. In contrast, the bare-metal profile uses physical addresses and speculative integer and FP loads.
+
+Define `EXN_X1_SYSTEM` to select this CPU in [exn_soc64](../rtl/rv64/exn_soc64.v). The SoC provides a UART byte stream, CLINT and PLIC. The board supplies a boot ROM and RAM over AXI. Concurrent DMA writes require additional coherence and reservation support. See the [Quasar results and integration notes](../flows/x1/README.md) for the benchmark profiles and the scope of physical measurements. P4 remains the default Linux reference. P19 reached LP64D Linux userspace on both X1 system profiles. The two-wide integer system CPU missed 4 ns after clock-tree synthesis and timing repair. Its limiting path runs from the fetch PC to the I-cache SRAM address. [Timing data](../flows/x1/p19-timing.csv) and [system workloads](../flows/x1/p19-system.csv) distinguish this profile from the eight-wide throughput benchmark.
 
 ### RV32 compatibility
 

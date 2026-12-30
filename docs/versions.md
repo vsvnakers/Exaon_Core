@@ -1,6 +1,16 @@
 # CPU 版本与开发流程
 
-所有新功能、修复和文档更新都在 `dev` 提交。当前 RV64 主线保留 [P4 八级双发射](../flows/rv64/README.md) 作为系统默认配置，在同一分支研发 [X1 乱序整数核](../flows/x1/README.md)。RV32 只维护兼容性与回归。`main` 保持原有用途。四个 `core/*` 分支方便浏览历史源码，与对应的带说明标签固定在同一提交，不跟随 `dev` 合并更新。
+所有新功能、修复和文档更新都在 `dev` 提交。当前 RV64 主线保留 [P4 八级双发射](../flows/rv64/README.md) 作为系统默认配置，在同一分支研发 [Exaon Quasar 乱序核](../flows/x1/README.md)。RV32 只维护兼容性与回归。`main` 保持原有用途。四个 `core/*` 分支方便浏览历史源码，与对应的带说明标签固定在同一提交，不跟随 `dev` 合并更新。
+
+**Quasar** 是 RV64 乱序 CPU 的微架构名，**X1** 是第一代实现的工程编号。裸机提供四宽、六宽和八宽配置，Linux 系统提供双宽和八宽配置。
+
+## Quasar P19 功能基线
+
+P19 在 `dev` 上保留为可复测的开发节点，未创建发布标签或长期维护分支。[RTL 与回归用例](https://github.com/vsvnakers/Exaon_Core/commit/2ec7b7f50f925b75c4b5407066f8ae7dc9d15fc8)记录了单 hart 原子操作、浮点乱序发射和 Sv39 Linux 启动。[物理测量](https://github.com/vsvnakers/Exaon_Core/commit/219d9d6360940f1dfb80339279b55c45ded92abf)包含同一版 RTL 和后端脚本。双宽整核未通过 4 ns 建立时间检查，八宽整核频率待测。
+
+复测时可执行 `git worktree add --detach ../Exaon-P19 219d9d6`，进入该目录后按[系统复现步骤](../flows/x1/README.md#系统接口与复现)准备依赖。新开发继续在 `dev` 上进行。
+
+## 已发布快照
 
 | 核心 | 流水线与发射 | 快照分支 | 固定标签 | 提交 |
 |---|---|---|---|---|

@@ -1,6 +1,14 @@
 # Exaon Core 上手与性能分析
 
-开发主线是 RV64，采用八级顺序双发射、Sv39 和 64 位 AXI。先执行 `make` 验证整数、特权和缓存路径。配置可选浮点单元和 LP64D Linux 请看 [RV64 开发与验证](../flows/rv64/README.md)。[性能报告](../flows/rv64/perf/README.md)包含 P2、P4、CVA6 和 RV32 的对照数据。
+开发主线是 RV64。默认系统核 P4 采用八级顺序双发射、Sv39 和 64 位 AXI。先执行 `make` 验证整数、特权和缓存路径。配置可选浮点单元和 LP64D Linux 请看 [RV64 开发与验证](../flows/rv64/README.md)。[性能报告](../flows/rv64/perf/README.md)包含 P2、P4、CVA6 和 RV32 的对照数据。
+
+[Exaon Quasar X1](../flows/x1/README.md) 是实验性 RV64 乱序核。P19 支持单 hart RAM 上的 A 扩展，`X1_FD=1` 增加 F、D 和 Zcd。先运行 `make test-x1 test-x1-fd SEEDS=128` 检查恢复和访存。
+
+- 用 `make bench-x1` 复测裸机整数性能，`make bench-x1-fd` 比较[原子和浮点内核](../flows/x1/README.md#原子和浮点微基准)。
+- 用 `make bench-x1-system` 比较[系统与裸机的访存路径](../flows/x1/README.md#相同整数镜像下的系统核性能)。三组程序均在 M 模式执行，结果不代表 Linux 应用性能。
+- 查阅[后端实验](../flows/x1/README.md#p19-后端实验)时请核对配置。82.20 MHz 来自关闭 F/D 的双宽系统 CPU，八宽整核频率仍待验证。
+
+Quasar 也能用独立的[系统配置](../flows/x1/README.md#系统接口与复现)启动 Linux。先运行 `make test-x1-system`，再用 `make linux64-image RV64_GC=1` 生成硬浮点镜像，执行 `make test-x1-linux X1_FD=1 X1_WIDE=1`。系统核通过有序访存路径做地址转换，裸机八宽跑分使用另一套访存参数。
 
 ## RV32 兼容维护
 
@@ -123,7 +131,7 @@ bash flows/compare/peers/run.sh  # 可选，自动拉取 Ibex、CV32E40P、CV32E
 - **编译器**。`make compare` 后执行 `bash flows/compare/schedule.sh`。默认 Clang 相对默认 GCC 的 CoreMark 和 Embench 吞吐量分别提高 4.75% 和 4.71%，但只有 9 项更快。保留原 GCC 二进制做跨核比较，针对实际负载选择编译参数。
 - **复测**。相对上一版六级双发射，同频 CoreMark 从 887,406 降至 874,236 周期，Embench 吞吐量提升 2.94%。[逐项结果](../flows/compare/pipeline.csv)和[编译器实验](../flows/compare/schedule.csv)分开记录。
 
-### 200 MHz 时序与面积（加入可选 L2 和 SRAM 分银行之前）
+### 200 MHz 时序与面积（引入可选 L2 和多 Bank SRAM 之前）
 
 原始 CTS 后新版只有 174.26 MHz。用 `bash flows/openroad/close.sh 测量目录` 对两版执行相同的时序修复后，旧版估算 203.03 MHz，新版 202.48 MHz。新版建立和保持余量分别为 61.3 ps 和 84.2 ps，总负余量为零。按各自估算频率折算，CoreMark 和 Embench 提升 1.23% 和 2.66%，面积增加 4.27%。两者都能以 200 MHz 为布局阶段目标，布线后仍需重新验证。[物理结果](../flows/openroad/closure.csv)
 
@@ -148,11 +156,11 @@ python3 flows/compare/cache.py
 
 输出为 `build/compare/cache.csv`。脚本会复核镜像哈希、退休数、程序校验结果和周期分类。更改 RTL 后请先重跑基础对照。
 
-## P0 SRAM 分银行结果
+## P0 SRAM Bank 拆分结果
 
 I-Cache 每路按字地址奇偶拆分，两个相邻字可以并行读取。4 KiB 配置由四个 256 × 32 位的数据存储体组成。可选的 32 KiB L2 按缓存行交错分配，四个存储体各有 512 行，每行包含 128 位数据和 17 位标签。八级版 L1 D-Cache 每路使用一个同步读、支持字节写入的存储体。详见[地址映射](architecture.md#banked-sram-organization)。
 
-| 独立 4 KiB I-Cache | 分银行前 | 分银行后 |
+| 独立 4 KiB I-Cache | 拆分 Bank 前 | 拆分 Bank 后 |
 |---|---:|---:|
 | 数据数组数 | 2 | 4 |
 | 每个数组的读端口 | 2 | 1 |

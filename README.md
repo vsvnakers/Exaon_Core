@@ -8,7 +8,16 @@
 
 **RV64 is the primary development target on `dev`.** The default P4 core is an eight-stage, in-order dual-issue processor. Its [RV64 system](flows/rv64/README.md) runs OpenSBI and Linux 6.6 with Sv39, M/S/U modes, 16 PMP entries, two 16 KiB L1 caches and a 64-bit AXI4 master. The second slot executes independent integer operations and conditional branches.
 
-[X1](flows/x1/README.md) is the experimental RV64 integer out-of-order core. It supports four, six or eight issue lanes, physical register renaming, precise retirement, speculative loads and a shared cache option. Use `make test-x1` for recovery tests and `make bench-x1` for the same-image comparison with P4. Linux and FPGA integration still use the existing system cores.
+[Exaon Quasar X1](flows/x1/README.md) is the experimental RV64 out-of-order core. **P19 is a functional baseline on `dev`.** The two- and eight-wide system profiles boot Linux 6.6 and run an LP64D userspace program. P4 remains the default Linux core.
+
+| What to check | Reproduce from the repository root |
+|---|---|
+| Bare-metal recovery, atomics and floating point | `make test-x1 test-x1-fd SEEDS=128` |
+| [Integer IPC](flows/x1/p19-system.csv) and [FP kernels](flows/x1/p17-extensions.csv) | `make bench-x1 bench-x1-fd bench-x1-system` |
+| [AXI, PMP, Sv39 and interrupts](flows/x1/README.md#系统接口与复现) | `make test-x1-system` |
+| [Eight-wide Linux boot](flows/x1/p19-boot.csv) | After `make compare-deps` and `make linux64-image RV64_GC=1`, run `make test-x1-linux X1_FD=1 X1_WIDE=1` |
+
+The system profiles use an ordered LSU. See the [matched eight-wide configurations](flows/x1/README.md#相同整数镜像下的系统核性能). The [two-wide timing experiment](flows/x1/README.md#p19-后端实验) excludes F/D and peripherals. It reached an estimated 82.20 MHz after timing repair and missed the 250 MHz target. Eight-wide whole-core timing remains open.
 
 The [Verilog core](rtl/rv64/filelist.f) supports RV64IMAC, Zicsr, Zifencei and optional Zba/Zbb/Zbs. The [SystemVerilog floating-point configuration](rtl/rv64/fd.f) adds F/D and Zcd for LP64D. The optional [cache hierarchy](rtl/rv64/exn_cluster64.sv) adds a private 256 KiB L2, a shared 2 MiB L3 and a read-only device port. See [RV64 performance and physical measurements](flows/rv64/perf/README.md) for the exact configurations.
 
@@ -186,7 +195,7 @@ Tagged releases (`v*`) automatically publish ready-to-use artifacts via GitHub A
 
 ## Documentation
 
-- [中文指南](docs/guide-zh.md) — 工具链、回归测试、性能对比和 SRAM 分银行结果。
+- [中文指南](docs/guide-zh.md) — 工具链、回归测试、性能对比和 SRAM Bank 拆分结果。
 - [docs/architecture.md](docs/architecture.md) — Pipeline microarchitecture, Sv32 MMU, privilege/boot stack, SoC memory map, top-level parameters, module inventory, and verification/benchmark results.
 - [sw/README.md](sw/README.md) — Official RustSBI firmware build, DTS compilation, and modular Linux/BusyBox rootfs workflow.
 
