@@ -1,0 +1,6 @@
+d926a06c63dd8ac7df3f86ee1ffc2ce2a3b81a2d168484e76b5b389aba8e56d0 linux.tar.xz https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.6.tar.xz
+6bab6fadd69f38f08e5c767517aafbf8525f54454b2848d6a7eb0e74b683153b sbi.tgz https://codeload.github.com/riscv-software-src/opensbi/tar.gz/refs/tags/v1.5.1
+a3216907e7ce1bbd38413e20b0861641b160ecc40dd7b598febb7f12984b3206 br.tar.xz https://buildroot.org/downloads/buildroot-2025.02.1.tar.xz
+481c9353467f42d02edf9080954b3c14a75ff7c19ed9e8fbf9cfa67d028587d3 toolchain.tar.xz https://toolchains.bootlin.com/downloads/releases/toolchains/riscv64-lp64d/tarballs/riscv64-lp64d--musl--stable-2024.05-1.tar.xz
+c13407edd0e33be73cae72514cb234f8612e1c0e54401c9448daffd3a240158b queue.h https://raw.githubusercontent.com/NetBSD/src/03be82a6b173b3c62116b7a186067fed3004dd44/sys/sys/queue.h
+4c7ed4bcfc1a114d6286e4a0d3c1a90db147a4c3adda1814ee0eee0f9ee917ed patchelf-0.13.tar.bz2 https://github.com/NixOS/patchelf/releases/download/0.13/patchelf-0.13.tar.bz2

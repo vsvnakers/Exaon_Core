@@ -1,0 +1,145 @@
+#include "Vexn_soc64.h"
+#include "Vexn_soc64___024root.h"
+#include <cstdio>
+#include <cinttypes>
+#include <cstdlib>
+#include <cstdint>
+#include <fstream>
+#include <string>
+#include <vector>
+
+static Vexn_soc64 d;
+static std::vector<uint64_t> ram(16<<20);
+static bool memory(uint64_t addr) { return addr>=0x80000000 && addr<0x88000000; }
+static std::string logbuf;
+static void load(const char *path,unsigned off) {
+    std::ifstream f(path,std::ios::binary|std::ios::ate);
+    if (!f || f.tellg()<=0 || size_t(f.tellg())>ram.size()*8-off) std::exit(2);
+    auto n=f.tellg();
+    f.seekg(0);
+    if(!f.read(reinterpret_cast<char*>(ram.data())+off,n)) std::exit(2);
+}
+static uint64_t read64(uint64_t a) {
+    if(memory(a)) return ram[(a-0x80000000)/8];
+    switch(a) {
+        case 0x1000: return 0x0185959308700593ULL; // a1 = DTB
+        case 0x1008: return 0x01f2929300100293ULL;
+        case 0x1010: return 0x0002806700000513ULL; // hart 0, jump to firmware
+        default: return 0;
+    }
+}
+static void write64(uint64_t a,uint64_t v,unsigned en) {
+    uint64_t mask=0;
+    for(int j=0;j<8;j++) if(en>>j&1) mask|=255ULL<<(8*j);
+    auto x=(read64(a)&~mask)|(v&mask);
+    if(memory(a)) ram[(a-0x80000000)/8]=x;
+}
+int main(int argc,char**argv) {
+    if(argc!=4 && argc!=2) return 2;
+    bool directed=argc==2;
+    // On unmapped requests, exercise DECERR, wrong IDs and missing RLAST.
+    // Inject late responses in the latter two runs, independently of AW/W.
+    auto mode=std::getenv("RV64_FAULT_MODE");
+    unsigned fault=directed && mode ? std::atoi(mode) : 0;
+    unsigned read_wait=0,write_wait=0;
+    load(argv[1],0);
+    if(!directed) { load(argv[2],0x200000); load(argv[3],0x7000000); }
+    uint64_t users=0,retired=0,pairs=0,reads=0,writes=0;
+    bool stalled_ar=false,stalled_aw=false,stalled_w=false;
+    uint64_t prev_ar=0,prev_aw=0,prev_w=0;
+    unsigned prev_st=0;
+    d.rlast=1;
+    d.rx_valid=0; d.rx_data=0;
+    d.rvalid=d.bvalid=d.rid=d.bid=0;
+    d.rresp=d.bresp=0;
+    uint64_t wa=0,wd=0;
+    unsigned st=0;
+    bool aw=false,w=false;
+    d.rst=1; d.clk=0; d.eval();
+    for(uint64_t n=0;n<(directed ? 100000 : 1500000000);n++) {
+        d.rst=n<4;
+        d.arready=!read_wait && !d.rvalid && (!directed || n%5!=0);
+        d.awready=!write_wait && !aw && !d.bvalid && n%3!=0;
+        d.wready=!write_wait && !w && !d.bvalid && n%4!=0;
+        d.clk=0; d.eval();
+        if(d.rootp->exn_soc64__DOT__core__DOT__state==7 && d.rootp->exn_soc64__DOT__core__DOT__pa>=0x80000000) {
+            auto pa=d.rootp->exn_soc64__DOT__core__DOT__pa;
+            if(d.rootp->exn_soc64__DOT__core__DOT__beat!=read64(pa)) {
+                fprintf(stderr,"cache mismatch %" PRIx64 " expected %" PRIx64 " got %" PRIx64 "\n",
+                        uint64_t(pa),read64(pa),uint64_t(d.rootp->exn_soc64__DOT__core__DOT__beat));
+                return 3;
+            }
+        }
+        bool rr=d.rready && d.rvalid, br=d.bready && d.bvalid;
+        bool ar=d.arready && d.arvalid;
+        if (ar && (d.arid || d.arlen || d.arsize>3 || d.arburst!=1)) return 5;
+        if (d.awvalid && (d.awid || d.awlen || d.awsize>3 || d.awburst!=1)) return 6;
+        if (d.wvalid && !d.wlast) return 7;
+        if (directed) {
+            if (stalled_ar && (!d.arvalid || d.araddr!=prev_ar)) return 9;
+            if (stalled_aw && (!d.awvalid || d.awaddr!=prev_aw)) return 10;
+            if (stalled_w && (!d.wvalid || d.wdata!=prev_w || d.wstrb!=prev_st)) return 11;
+            stalled_ar=d.arvalid && !d.arready;
+            stalled_aw=d.awvalid && !d.awready;
+            stalled_w=d.wvalid && !d.wready;
+            prev_ar=d.araddr; prev_aw=d.awaddr; prev_w=d.wdata; prev_st=d.wstrb;
+        }
+        uint64_t addr=d.araddr;
+        if(d.awready && d.awvalid) { wa=d.awaddr; aw=true; }
+        if(d.wready && d.wvalid) { wd=d.wdata; st=d.wstrb; w=true; }
+        d.clk=1; d.eval();
+        if(rr) d.rvalid=0;
+        if(br) d.bvalid=0;
+        if(read_wait && !--read_wait) d.rvalid=1;
+        if(write_wait && !--write_wait) d.bvalid=1;
+        if(ar) {
+            reads++;
+            d.rdata=read64(addr & ~7ULL);
+            bool error=!memory(addr) && !(addr>=0x1000 && addr<0x2000);
+            d.rresp=error && fault==0 ? 3 : 0;
+            d.rid=error && fault==1;
+            d.rlast=!(error && fault==2);
+            read_wait=3*fault;
+            d.rvalid=read_wait==0;
+        }
+        if(aw && w) {
+            writes++;
+            write64(wa & ~7ULL,wd,st);
+            d.bresp=!memory(wa) && fault!=1 ? 3 : 0;
+            d.bid=!memory(wa) && fault==1;
+            write_wait=5*fault;
+            aw=w=false; d.bvalid=write_wait==0;
+        }
+        if(d.tx_valid) {
+            putchar(d.tx_data); fflush(stdout);
+            logbuf+=char(d.tx_data);
+        }
+        users+=d.user_retire;
+        retired+=d.retire+d.dual;
+        pairs+=d.dual;
+        if((directed && n%10000==0) || n%50000000==0) {
+            fprintf(stderr,"%llu pc=%llx mode=%d\n",(unsigned long long)n,(unsigned long long)d.pc,d.priv);
+        }
+        if(n%65536==0 && logbuf.find("Kernel panic")!=std::string::npos) return 4;
+        if(directed && logbuf.find("RV64 SYSTEM PASS")!=std::string::npos) {
+            printf(" cycles=%llu retired=%llu pairs=%llu\n", (unsigned long long)n,
+                   (unsigned long long)retired,(unsigned long long)pairs);
+            if (users!=1) {
+                fprintf(stderr,"expected one U-mode commit, got %" PRIu64 "\n",users);
+                return 12;
+            }
+            return pairs ? 0 : 8;
+        }
+        if(!directed && users && pairs && n%65536==0 &&
+           logbuf.find("Run /init as init process")!=std::string::npos &&
+           logbuf.find("Exaon Buildroot RV64")!=std::string::npos &&
+           logbuf.find("EXAON RV64 USERSPACE PASS")!=std::string::npos) {
+            printf("axi_reads=%" PRIu64 " axi_writes=%" PRIu64 "\n",reads,writes);
+            printf("cycles=%llu retired=%llu pairs=%llu user_commits=%llu\n",
+                (unsigned long long)n,(unsigned long long)retired,
+                (unsigned long long)pairs,(unsigned long long)users);
+            return 0;
+        }
+    }
+    return 1;
+}

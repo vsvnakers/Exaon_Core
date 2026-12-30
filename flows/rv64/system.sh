@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+out=build/rv64/system
+mkdir -p "$out"
+if [[ ${TOOLCHAIN:-llvm} == gcc ]]; then
+    cc=("${RV_PREFIX:-riscv64-unknown-elf-}gcc")
+    objcopy="${RV_PREFIX:-riscv64-unknown-elf-}objcopy"
+else
+    cc=("${LLVM_BIN:-/usr/lib/llvm-18/bin}/clang" --target=riscv64-unknown-elf -fuse-ld=lld)
+    objcopy="${LLVM_BIN:-/usr/lib/llvm-18/bin}/llvm-objcopy"
+fi
+"${cc[@]}" -march=rv64imac_zicsr_zifencei -mabi=lp64 -nostdlib -static -Wl,--no-relax,-Ttext=0x80000000 flows/rv64/system.S -o "$out/system.elf"
+"$objcopy" -O binary "$out/system.elf" "$out/system.bin"
+"${VERILATOR:-verilator}" --cc --exe --build -j 4 -Wall --top-module exn_soc64 \
+    -f rtl/rv64/filelist.f -f rtl/rv64/soc.f --Mdir "$out/obj" "$PWD/tb/exn_linux64.cpp"
+for mode in 0 1 2; do
+    echo "AXI fault mode $mode"
+    RV64_FAULT_MODE=$mode "$out/obj/Vexn_soc64" "$out/system.bin"
+done

@@ -43,6 +43,12 @@ jobs:
         run: |
           make doctor test-core test-zb TOOLCHAIN=llvm SEEDS=0
 
+      - name: Check RV64 integer signatures and privileged SoC boot tests
+        run: |
+          make test-rv64 test-rv64-system TOOLCHAIN=llvm LLVM_BIN=/usr/lib/llvm-18/bin
+          iverilog -g2005 -s exn_soc64 -tnull -f rtl/rv64/filelist.f -f rtl/rv64/soc.f
+          dtc -I dts -O dtb -o build/exaon64.dtb sw/dts/exaon64.dts
+
       - name: Check RV32 vector operations against QEMU with LLVM
         run: make test-int8 test-zve bench-vector TOOLCHAIN=llvm SEEDS=0
 
