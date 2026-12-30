@@ -9,17 +9,18 @@ abi=ilp32
 extra=()
 case "$profile" in
     "")    arch=rv32imc; images=images ;;
-    rv64|rv64-b)
+    rv64|rv64-b|rv64-xs)
            arch=rv64imc; images=images-$profile; abi=lp64
            if [[ $profile == rv64-b ]]; then arch+=_zba_zbb_zbs; fi
            # The upstream bare-metal port assumes pointers fit in ee_u32.
            extra=(-mcmodel=medany -I"$images")
+           if [[ $profile == rv64-xs ]]; then extra+=(-DX1_UART); fi
            mkdir -p "$images"
            sed 's/typedef ee_u32 *ee_ptr_int;/typedef uintptr_t ee_ptr_int;/' \
              ../../third_party/coremark/barebones/core_portme.h >"$images/core_portme.h" ;;
     zb)    arch=rv32imc_zba_zbb; images=images-zb ;;
     gcc-tuned|clang-base|clang-tuned) arch=rv32imc; images=images-$profile ;;
-    *)     echo "Usage: bash flows/compare/programs.sh [rv64|rv64-b|zb|gcc-tuned|clang-base|clang-tuned]" >&2; exit 2 ;;
+    *)     echo "Usage: bash flows/compare/programs.sh [rv64|rv64-b|rv64-xs|zb|gcc-tuned|clang-base|clang-tuned]" >&2; exit 2 ;;
 esac
 mkdir -p "$images"
 prefix=${RV_PREFIX:-$PWD/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-}

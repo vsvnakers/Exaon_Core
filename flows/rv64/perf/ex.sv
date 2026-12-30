@@ -115,5 +115,8 @@ module cv (
     final $display("pairs=%0d branches=%0d wrong=%0d redirects=%0d memory_wait=%0d fetch_empty=%0d loads=%0d stores=%0d",
                     pairs,branches,wrong,redirects,waiting,starved,loads,stores);
 `endif
+`ifdef X1_REFERENCE
+    `include "flows/x1/trace.svh"
+`endif
 `undef EX_CORE
 endmodule

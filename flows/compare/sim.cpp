@@ -38,20 +38,35 @@ struct Burst {
         --beats;
     }
 };
+#ifdef X1
+#include "../x1/check.hpp"
+#endif
 int main(int argc,char **argv) {
+#if defined(X1_REFERENCE) || defined(X1)
+    if (argc != 4) return 2;
+#else
     if (argc != 2 && argc != 3) return 2;
+#endif
 #ifdef ACT64
     if(argc!=3) return 2;
     const unsigned tohost=std::strtoul(argv[2],nullptr,16);
     const int latency=1, limit=2000000;
 #else
     const int limit=bytes==8 ? 300000000 : 50000000;
-    const int latency = argc == 3 ? std::atoi(argv[2]) : 1;
+    const int latency = argc >= 3 ? std::atoi(argv[2]) : 1;
     if (latency < 1 || latency > 64) return 2;
 #endif
     int first_beat = 0;
     Verilated::commandArgs(argc,argv);
     Core d;
+#ifdef X1_ACT
+    d.irq=0;
+#endif
+#ifdef X1
+    if (std::strncmp(argv[3],"+check=",7)) return 2;
+    X1Check checker(argv[3]+7);
+    d.irq=0;
+#endif
     std::vector<Beat> ram(4*1024*1024/bytes);
     std::ifstream in(argv[1],std::ios::binary);
     in.read(reinterpret_cast<char*>(ram.data()),ram.size()*bytes);
@@ -59,6 +74,9 @@ int main(int argc,char **argv) {
     Burst rd,wr;
     bool b=false, done=false;
     uint32_t result[8]={};
+#if defined(X1) || defined(X1_REFERENCE)
+    int digit=-1;
+#endif
     Beat data=0;
     unsigned reads=0,writes=0;
     d.m_axi_rresp=d.m_axi_bresp=0;
@@ -81,6 +99,12 @@ int main(int argc,char **argv) {
 #endif
         d.eval();
         if(t>=0) {
+#ifdef X1
+            checker.observe(d,t);
+#elif defined(X1_ACT)
+            if(d.exception && !d.fault_pc) return 7;
+            if(d.exception && t<2000) fprintf(stderr,"fault %u at %llx ins %x\n",d.exception,d.fault_pc,d.ins[0]);
+#endif
             if(d.m_axi_rvalid && d.m_axi_rready) rd.next();
             if(d.m_axi_arvalid && d.m_axi_arready) {
                 rd.start(d.m_axi_araddr,d.m_axi_arlen,d.m_axi_arsize,d.m_axi_arburst,d.m_axi_arid);
@@ -104,6 +128,17 @@ int main(int argc,char **argv) {
                     if(code>=10 && code<128) putchar(code);
                 }
                 if(wr.addr-base>=ram.size()*bytes) { // MMIO or decode fault, no RAM write.
+                } else
+#endif
+#if defined(X1) || defined(X1_REFERENCE)
+                if((wr.addr&~7u)==0x40600000 && d.m_axi_wstrb==16) {
+                    int ch=(d.m_axi_wdata>>32)&255;
+                    if(digit<0 && ch=='@') digit=0;
+                    else if(digit==32 && ch=='\n') done=true;
+                    else if(digit>=0 && digit<32 && ((ch>='0' && ch<='9') || (ch>='a' && ch<='f'))) {
+                        result[digit/8]=16*result[digit/8]+(ch<='9' ? ch-'0' : ch-'a'+10);
+                        ++digit;
+                    } else return 4;
                 } else
 #endif
                 if(wr.addr>=io && wr.addr<io+32) {
@@ -134,6 +169,9 @@ int main(int argc,char **argv) {
         d.clk=1; d.eval();
         if(done) {
             d.final();
+#ifdef X1
+            checker.finish();
+#endif
             printf("status=%u cycles=%u retired=%u crc=%x boot=%d reads=%u writes=%u\n",
                    result[0],result[1],result[2],result[3],t,reads,writes);
             return result[0] || !result[1] || !result[2];

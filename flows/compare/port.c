@@ -50,9 +50,21 @@ void finish(unsigned status) {
 #ifdef COREMARK
     if (verified!=31) status=32+verified;
 #endif
+#ifdef X1_UART
+    // Identical post-measurement transport for P4, X1 and XS SimMMIO.
+    volatile unsigned char *tx=(volatile unsigned char *)0x40600004;
+    unsigned result[]={status, cycles, retired, checksum};
+    *tx='@';
+    for (int j=0;j<4;j++)
+        for (int b=28;b>=0;b-=4)
+            *tx="0123456789abcdef"[(result[j]>>b)&15];
+    *tx='\n';
+    __asm__ volatile ("fence iorw,iorw\nli a0,0\n.word 0x6b" ::: "a0","memory");
+#else
     io[1]=cycles;
     io[2]=retired;
     io[3]=checksum;
     io[0]=status;
+#endif
     for (;;) {}
 }
