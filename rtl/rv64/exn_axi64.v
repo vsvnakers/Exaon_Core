@@ -1,4 +1,4 @@
-// Single-hart RV64 top. AXI4 single-beat master, 64-bit little-endian beats.
+// Single-hart RV64 top. AXI4 master with critical-word-first line reads, 64-bit little-endian beats.
 // The fabric must serialize external writers against atomic sequences.
 module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREFETCH=1, L1_BITS=10)(
     input clk,rst,
@@ -30,13 +30,28 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
     wire [1:0] size;
     wire [5:0] atom;
     localparam IDLE=0, XLATE=1, WALK=2, PTE=3, LOOKUP=4, READ=5,
-               RESP=6, EXEC=7, WRITE=8, ACK=9, DONE=10;
+               RESP=6, EXEC=7, WRITE=8, ACK=9, DONE=10, ITAG=11, TAIL=12;
     reg [3:0] state;
     reg privileged,is_data,write_req,failed,killed,access_error;
     reg [63:0] va,pa,beat,answer,store_data;
     reg [7:0] strobes;
     reg [1:0] level;
-    wire done=state==DONE;
+    reg critical,fill_way,discard;
+    reg [1:0] beat_no;
+    wire done=state==DONE || critical;
+    wire ram=pa>=64'h80000000;
+    wire i_probe=state==LOOKUP && !is_data && ram && !killed;
+    wire i_hit,i_selected,d_selected;
+    wire [63:0] i_word;
+    wire burst=ram && (!is_data || !atom[5]);
+    wire [1:0] offset=pa[4:3]+beat_no;
+    wire [63:3] line_addr={pa[63:5],state==TAIL ? offset : pa[4:3]};
+    wire bad_beat=|rresp || rid;
+    wire final_beat=state==TAIL && beat_no==3;
+    wire line_fill=rvalid && !bad_beat &&
+        ((state==RESP && burst && !rlast) ||
+         (state==TAIL && !discard && rlast==final_beat));
+    wire i_fill=line_fill && !is_data && !killed;
     wire [1:0] mode=is_data && priv==3 && status[17] ? status[12:11] : priv;
     wire translate=mode!=3 && satp[63:60]==8;
     wire [63:0] window,if_addr;
@@ -49,7 +64,9 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
         .ready(if_ready),.fault(if_fault),.access(if_access),.split(split),.pair_ok(pair_ok),
         .window(window),.request(request),.address(if_addr),
         .complete(done && !is_data && !killed),.failed(failed),.bus_error(access_error),
-        .physical(pa[63:3]),.refill(answer));
+        .physical(pa[63:3]),.refill(answer),
+        .probe(i_probe),.fill(i_fill),.last(final_beat),.way(fill_way),
+        .line_addr(line_addr),.line_data(rdata),.hit(i_hit),.selected(i_selected),.cached(i_word));
     /* verilator lint_off PINCONNECTEMPTY */
     exn_pipe64 #(.RESET_PC(RESET_PC),.PRIV(1),.PREDICT(PREDICT)) cpu(
         .clk(clk),.rst(rst),.pc(pc),.fetch_valid(fetch),.fetch_ready(if_ready),
@@ -85,7 +102,6 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
 
     // A bare data request can read its SRAM in IDLE. Translated loads
     // select the physical index after the walker or TLB resolves bit 12.
-    wire ram=pa>=64'h80000000;
     wire bare_data=(priv==3 && (!status[17] || status[12:11]==3)) || satp[63:60]!=8;
     wire direct=state==IDLE && dr && bare_data;
     wire probe=state==XLATE && is_data && hit && access_ok;
@@ -93,7 +109,7 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
     wire cached=ram && d_hit;
     // A speculative SRAM read has no external side effects. Only a matching
     // bare RAM load may bypass LOOKUP. Misses use the normal physical probe.
-    wire preview=load_hint && ((state==IDLE && (!dr || fast_load)) || done ||
+    wire preview=load_hint && ((state==IDLE && (!dr || fast_load)) || state==DONE ||
                                (state==LOOKUP && fast_load));
     reg preview_valid;
     reg [63:3] preview_addr;
@@ -109,7 +125,7 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
     // payload independently until handshake, then wait for a precise B.
     reg buffered;
     assign store_push=direct && |ds && !atom[5] && da>=64'h80000000;
-    wire read_fill=state==RESP && is_data && rvalid && !(|rresp) && rlast && !rid && ram;
+    wire read_fill=line_fill && is_data;
     wire ack=state==ACK && bvalid;
     wire write_ok=ack && !(|bresp) && !bid;
     assign store_done=ack && buffered;
@@ -123,14 +139,17 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
     exn_l1_64 #(.INDEX_BITS(L1_BITS)) dcache(
         .clk(clk),.clear(rst || (ack && !write_ok)),.lookup((direct && !fast_load) || probe || preview),
         .fill(read_fill || (write_ok && update_line)),
-        .addr(preview ? guess[63:3] : direct ? da[63:3] : probe ? {8'b0,ppn[ti],va[11:3]} : pa[63:3]),
+        .last(final_beat || write_ok),.way(fill_way),.selected(d_selected),
+        .addr(preview ? guess[63:3] : direct ? da[63:3] : probe ? {8'b0,ppn[ti],va[11:3]} : line_addr),
         .data(read_fill ? rdata : merged),.word(words),.hit(d_hit));
     reg reserved,reserved_word;
     reg [63:0] reservation;
     reg sent_aw,sent_w;
     // One transaction at a time, fixed ID zero. Narrow MMIO keeps
     // byte addresses and sizes so adjacent registers have no side effects.
-    assign arlen=0;
+    // Four aligned 64-bit beats never cross a page. Page-table walks,
+    // ROM, MMIO and atomics retain their single-beat protocol.
+    assign arlen=state==READ && burst ? 8'd3 : 8'd0;
     assign awlen=0;
     assign arid=0;
     assign awid=0;
@@ -140,7 +159,7 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
     assign awqos=0;
     assign arcache=0;
     assign awcache=0;
-    assign arburst=1;
+    assign arburst=state==READ && burst ? 2'd2 : 2'd1;
     assign awburst=1;
     assign wlast=1;
     wire narrow=is_data && !ram && state!=WALK;
@@ -150,7 +169,7 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
     assign awprot={2'b0,store_push ? (priv==3 && status[17] ? status[12:11]!=0 : priv!=0) : privileged};
     assign araddr=state==WALK || narrow ? pa : {pa[63:3],3'b0};
     assign arvalid=state==WALK || state==READ;
-    assign rready=state==PTE || state==RESP;
+    assign rready=state==PTE || state==RESP || state==TAIL;
     assign awaddr=store_push ? {da[63:3],3'b0} : ram ? {pa[63:3],3'b0} : pa;
     assign awvalid=store_push || (state==WRITE && !sent_aw);
     assign wvalid=store_push || (state==WRITE && !sent_w);
@@ -179,9 +198,11 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
     endtask
     always @(posedge clk) begin
         if(rst) begin
+            critical<=0;
             state<=IDLE; tv<=0; reserved<=0; killed<=0;
             failed<=0; buffered<=0; is_data<=0; store_probe<=0;
         end else begin
+            critical<=0;
             case(state)
                 IDLE: if((dr && !fast_load) || (!dr && request && !redirect)) begin
                     va<=dr ? da : if_addr;
@@ -232,15 +253,16 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
                     end
                 end
                 LOOKUP: begin
+                    fill_way<=d_selected;
+                    update_line<=cached;
                     if((is_data && atom[5] && !ram) || (!is_data && !ram && pa[63:12]!=1)) begin reject; access_error<=1; end
-                    else if(!is_data) state<=READ;
+                    else if(!is_data) state<=killed ? IDLE : ram ? ITAG : READ;
                     else if(write_req && (!atom[5] || atom[4:0]==3)) begin
                         reserved<=0;
                         if(atom[5] && (!reserved || reservation!=pa || reserved_word!=word_access)) begin
                             answer<=64'd1<<{pa[2:0],3'b0}; state<=DONE;
                         end else begin
                             answer<=0; state<=WRITE; sent_aw<=0; sent_w<=0;
-                            update_line<=cached;
                             beat<=words;
                             store_data<=dw;
                             strobes<=atom[5] ? (word_access ? 8'h0f<<pa[2:0] : 8'hff) : ds;
@@ -251,26 +273,44 @@ module exn_axi64 #(parameter [63:0] RESET_PC=64'h1000, parameter PREDICT=1, PREF
                     end
                     else state<=READ;
                 end
+                ITAG: begin
+                    // Recheck the physical line after a page transition.
+                    fill_way<=i_selected;
+                    if(killed) state<=IDLE;
+                    else if(i_hit) begin answer<=i_word; state<=DONE; end
+                    else state<=READ;
+                end
                 READ: if(arready) state<=RESP;
                 RESP: if(rvalid) begin
-                    if(|rresp || rid || !rlast) begin reject; access_error<=1; end
-                    else begin
-                        beat<=rdata; answer<=rdata;
-                        state<=is_data && atom[5] ? EXEC : DONE;
-                    end
+                    beat<=rdata; answer<=rdata;
+                    if(burst && !rlast) begin
+                        // A successful critical word is usable before the
+                        // remaining beats. Drain even a killed/error burst.
+                        critical<=1;
+                        failed<=bad_beat; access_error<=bad_beat;
+                        discard<=bad_beat; beat_no<=1; state<=TAIL;
+                    end else if(bad_beat || rlast==burst) begin
+                        reject; access_error<=1;
+                    end else state<=is_data && atom[5] ? EXEC : DONE;
+                end
+                TAIL: if(rvalid) begin
+                    if(bad_beat) discard<=1;
+                    if(rlast || final_beat) state<=IDLE;
+                    beat_no<=beat_no+1'b1;
                 end
                 EXEC: begin
                     if(atom[4:0]==2) begin
                         reserved<=1; reservation<=pa; reserved_word<=word_access; state<=DONE;
                     end else begin
                         reserved<=0; sent_aw<=0; sent_w<=0; state<=WRITE;
-                        update_line<=1;
+                        // A cold atomic uses a single beat and does not allocate.
                         store_data<=update<<{pa[2:0],3'b0};
                         strobes<=word_access ? 8'h0f<<pa[2:0] : 8'hff;
                     end
                 end
                 WRITE: begin
                     if(store_probe) begin
+                        fill_way<=d_selected;
                         update_line<=cached;
                         beat<=words;
                         store_probe<=0;

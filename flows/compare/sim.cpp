@@ -18,20 +18,25 @@ using Beat = std::conditional_t<sizeof(Core::m_axi_wdata)==8,uint64_t,uint32_t>;
 constexpr unsigned bytes = sizeof(Beat);
 constexpr uint32_t base = 0x80000000, io = 0x40000000;
 struct Burst {
-    uint32_t addr = 0;
+    uint32_t addr = 0, wrap = 0;
     int beats = 0, id = 0, step = 0;
     void start(uint64_t a, int len, int size, int burst, int tag) {
-        if (size > (bytes==8 ? 3 : 2) || (len && burst != 1) || a > UINT32_MAX) {
+        const bool line = burst==2 && len==3 && size==3 && !(a&7);
+        if (size > (bytes==8 ? 3 : 2) || (len && burst != 1 && !line) || a > UINT32_MAX) {
             fprintf(stderr,"Unsupported AXI burst %llx len=%d size=%d burst=%d\n",
                     (unsigned long long)a,len,size,burst);
             exit(2);
         }
+        wrap = line ? 31 : 0;
         addr = a;
         beats = len+1;
         step = 1<<size;
         id = tag;
     }
-    void next() { addr += step; --beats; }
+    void next() {
+        addr = wrap ? (addr & ~wrap) | ((addr+step) & wrap) : addr+step;
+        --beats;
+    }
 };
 int main(int argc,char **argv) {
     if (argc != 2 && argc != 3) return 2;

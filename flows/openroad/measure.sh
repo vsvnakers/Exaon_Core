@@ -64,7 +64,13 @@ elif [[ $top == exn_axi64 ]]; then
         index=${RV64_L1_BITS:-10}
         case "$index" in 9|10|11) ;; *) echo "RV64_L1_BITS must be 9, 10 or 11" >&2; exit 2 ;; esac
         config=L1_BYTES=$((8 << index))
-        echo $((8 << (index - 8))) > "$out/macros"
+        if grep -q 'localparam SET_BITS' "$out/rtl/rv64/exn_l1_64.v"; then
+            # Two caches x two ways x two words each. Each tag bank
+            # fits a single macro even at 16 KiB per cache.
+            echo $((8 + (8 << (index - 9)))) > "$out/macros"
+        else
+            echo $((8 << (index - 8))) > "$out/macros"
+        fi
         cp "$src/rv64_bank.v" "$out/rtl/cache/exn_sram_bank.v"
         cp "$src/macro_bank.sv" "$out/"
         macro="-sv macro_bank.sv"

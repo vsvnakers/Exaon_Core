@@ -41,7 +41,8 @@ int main(int argc,char**argv) {
     // Inject late responses in the latter two runs, independently of AW/W.
     auto mode=std::getenv("RV64_FAULT_MODE");
     unsigned fault=directed && mode ? std::atoi(mode) : 0;
-    unsigned read_wait=0,write_wait=0;
+    unsigned read_wait=0,write_wait=0,left=0;
+    uint64_t next=0;
     load(argv[1],0);
     if(!directed) { load(argv[2],0x200000); load(argv[3],0x7000000); }
     uint64_t users=0,retired=0,pairs=0,reads=0,writes=0;
@@ -78,7 +79,8 @@ int main(int argc,char**argv) {
         }
         bool rr=d.rready && d.rvalid, br=d.bready && d.bvalid;
         bool ar=d.arready && d.arvalid;
-        if (ar && (d.arid || d.arlen || d.arsize>3 || d.arburst!=1)) return 5;
+        bool wrap=d.arlen==3 && d.arburst==2 && d.arsize==3 && !(d.araddr&7) && d.araddr>=0x80000000;
+        if (ar && (d.arid || d.arsize>3 || (!wrap && (d.arlen || d.arburst!=1)))) return 5;
         if (d.awvalid && (d.awid || d.awlen || d.awsize>3 || d.awburst!=1)) return 6;
         if (d.wvalid && !d.wlast) return 7;
         if (directed) {
@@ -100,11 +102,22 @@ int main(int argc,char**argv) {
         if(write_wait && !--write_wait) d.bvalid=1;
         if(ar) {
             reads++;
-            d.rdata=read64(addr & ~7ULL);
-            bool error=!memory(addr) && !(addr>=0x1000 && addr<0x2000);
+            left=wrap ? 4 : 1;
+            next=addr;
+        }
+        if(ar || (rr && left)) {
+            d.rdata=read64(next & ~7ULL);
+            bool error=!memory(next) && !(next>=0x1000 && next<0x2000);
+            next=(next & ~31ULL) | ((next+8)&31);
+            --left;
             d.rresp=error && fault==0 ? 3 : 0;
             d.rid=error && fault==1;
-            d.rlast=!(error && fault==2);
+            d.rlast=left==0;
+            if(error && fault==2) {
+                // Early RLAST for lines, missing RLAST on a single beat.
+                d.rlast=left!=0;
+                left=0;
+            }
             read_wait=3*fault;
             d.rvalid=read_wait==0;
         }

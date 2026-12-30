@@ -16,7 +16,13 @@ module exn_fetch64 #(
     output [63:0] address,
     input complete,failed,bus_error,
     input [63:3] physical,
-    input [63:0] refill
+    input [63:0] refill,
+    // The walker can re-probe a translated address and refill a whole line.
+    input probe,fill,last,way,
+    input [63:3] line_addr,
+    input [63:0] line_data,
+    output hit,selected,
+    output [63:0] cached
 );
     localparam SYNC=0, PROBE=1, CHECK=2, MISS=3;
     reg [1:0] state;
@@ -28,30 +34,33 @@ module exn_fetch64 #(
     reg [1:0] page_priv;
     wire [63:3] target=state==SYNC ? pc[63:3] : cursor;
     wire known=page_valid && page_priv==priv && vpn==target[63:12];
-    wire launch=(state==SYNC || state==PROBE) && count!=3 &&
+    wire launch=!probe && !fill && (state==SYNC || state==PROBE) && count!=3 &&
                 (PREFETCH || count==0 || (pc[2:0]==6 && count==1));
-    wire hit;
-    wire [63:0] cached;
     wire returning=state==MISS && complete;
-    // A killed physical refill may populate the I-cache, but must never
-    // authorize a translation. FENCE.I clearing valid bits wins over fill.
+    // Only the critical response authorizes a virtual page.
     wire install=returning && !failed && physical>=61'h10000000;
     // Pipeline successive lookups within a page while there is queue space.
     // Speculatively probe the BTB target before EX redirect is known. Only
     // an accepted prediction can claim the response on the next cycle.
     wire [63:3] following=cursor+1'b1;
-    wire stream=PREFETCH && state==CHECK && count<2 && !(&cursor[11:3]);
+    wire stream=PREFETCH && !probe && !fill && state==CHECK && count<2 && !(&cursor[11:3]);
     wire [63:3] branch={pc[63:21],predicted};
-    wire early=hint && ready && page_valid && page_priv==priv &&
+    wire early=!probe && !fill && hint && ready && page_valid && page_priv==priv &&
                vpn==branch[63:12] && !install;
     wire [11:3] index=early ? branch[11:3] : stream ? following[11:3] : target[11:3];
     exn_l1_64 #(.INDEX_BITS(L1_BITS)) icache(
-        .clk(clk),.clear(rst || invalidate),.lookup((launch && known) || stream || early),.fill(install),
-        .addr(install ? physical : {ppn,index}),.data(refill),.word(cached),.hit(hit));
+        .clk(clk),.clear(rst || invalidate),.lookup(probe || (launch && known) || stream || early),
+        .fill(fill),.last(last),.way(way),.selected(selected),
+        .addr((probe || fill) ? line_addr : {ppn,index}),.data(line_data),.word(cached),.hit(hit));
     assign request=state==MISS;
     assign address={cursor,3'b0};
-    wire push=(state==CHECK && hit) || returning;
-    wire [65:0] entry=returning ? {failed,bus_error,refill} : {2'b0,cached};
+    // Feed consecutive wrapped beats directly into free queue entries.
+    // A wrap to the start of this line is not the next sequential beat.
+    wire bypass=PREFETCH && fill && state==PROBE && count<3 && known &&
+                line_addr=={ppn,cursor[11:3]};
+    wire push=(state==CHECK && hit) || returning || bypass;
+    wire [65:0] entry=returning ? {failed,bus_error,refill} :
+                      {2'b0,bypass ? line_data : cached};
     wire pop=consume && ({1'b0,pc[2:0]}+step>=4'd8);
     /* verilator lint_off UNUSEDSIGNAL */
     wire [127:0] shifted={tail[63:0],head[63:0]} >> {pc[2:1],4'b0};

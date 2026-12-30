@@ -28,6 +28,8 @@ module exn_fetch64_tb #(parameter PREFETCH=1);
         .hint(hint),.predicted(predicted),.priv(2'd1),.pc(pc),.consume(consume),.step(step),
         .ready(ready),.fault(fault),.access(access),.split(split),.pair_ok(pair_ok),
         .window(window),.request(request),.address(address),.complete(complete),
+        .probe(1'b0),.fill(1'b0),.last(1'b0),.way(1'b0),.line_addr(61'b0),
+        .line_data(64'b0),.hit(),.selected(),.cached(),
         .failed(unmapped(address)),.bus_error(address[14]),.physical(address[63:3]),.refill(refill));
     integer n,accepted=0,pairs=0,predictions=0,faults=0,splits=0,cancels=0;
     initial begin
