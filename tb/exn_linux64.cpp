@@ -1,5 +1,8 @@
 #include "Vexn_soc64.h"
 #include "Vexn_soc64___024root.h"
+#if VM_TRACE_VCD
+#include "verilated_vcd_c.h"
+#endif
 #include <cstdio>
 #include <cinttypes>
 #include <cstdlib>
@@ -39,6 +42,16 @@ int main(int argc,char**argv) {
     Verilated::commandArgs(argc,argv);
     if(argc!=4 && argc!=2) return 2;
     bool directed=argc==2;
+#if VM_TRACE_VCD
+    VerilatedVcdC wave;
+    const char *path=directed ? std::getenv("X1_VCD") : nullptr;
+    if(path) {
+        Verilated::traceEverOn(true);
+        d.trace(&wave,5);
+        wave.open(path);
+        if(!wave.isOpen()) return 2;
+    }
+#endif
     // On unmapped requests, exercise DECERR, wrong IDs and malformed RLAST.
     // Inject late responses in the latter two runs, independently of AW/W.
     auto mode=std::getenv("RV64_FAULT_MODE");
@@ -69,6 +82,10 @@ int main(int argc,char**argv) {
         d.awready=!write_wait && !aw && !d.bvalid && n%3!=0;
         d.wready=!write_wait && !w && !d.bvalid && n%4!=0;
         d.clk=0; d.eval();
+#if VM_TRACE_VCD
+        // Sample settled inputs before the edge, then state before driving the next beat.
+        if(path) wave.dump(4000*n);
+#endif
 #ifndef EXN_X1_SYSTEM
         // Include speculative hits, translated hits, critical responses,
         // single reads and the original value entering AMO execution.
@@ -158,6 +175,9 @@ int main(int argc,char**argv) {
         if(d.awready && d.awvalid) { wa=d.awaddr; aw=true; }
         if(d.wready && d.wvalid) { wd=d.wdata; st=d.wstrb; w=true; }
         d.clk=1; d.eval();
+#if VM_TRACE_VCD
+        if(path) wave.dump(4000*n+2000);
+#endif
         if(rr) d.rvalid=0;
         if(br) d.bvalid=0;
         if(read_wait && !--read_wait) d.rvalid=1;

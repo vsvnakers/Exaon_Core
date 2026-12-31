@@ -411,7 +411,15 @@ test-x1-select:
 test-x1: compare-setup test-x1-banks test-x1-select
 	bash flows/x1/stress.sh four six safe wide outer
 
-.PHONY: test-x1-system test-x1-linux
+.PHONY: test-x1-system test-x1-linux docker-x1-wave
+docker-x1-wave:
+	@docker image inspect exaon-rv64:dev >/dev/null 2>&1 || $(MAKE) rv64-sim-image
+	mkdir -p build/x1/waves
+	docker run --rm --network none --user "$$(id -u):$$(id -g)" \
+		-v "$(CURDIR):/src:ro" -v "$(CURDIR)/build/x1/waves:/out" -w /src \
+		-e X1_WIDE=1 -e X1_VCD=/out/quasar-sys8.vcd \
+		exaon-rv64:dev bash flows/x1/boot.sh wave
+
 test-x1-system: compare-setup
 	X1_FD=0 X1_WIDE=0 X1_MACRO=0 bash flows/x1/boot.sh directed
 	X1_FD=0 X1_WIDE=0 X1_MACRO=1 bash flows/x1/boot.sh directed

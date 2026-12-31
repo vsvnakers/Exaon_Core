@@ -76,6 +76,20 @@ make test-x1-linux X1_FD=1 X1_WIDE=1
 
 这些镜像运行单 hart 和最小化用户程序，启动期间的定时器、内核探测和串口输出会改变实际执行路径。测试没有覆盖完整发行版、长时间运行或设备驱动兼容性。
 
+### 用 Docker 查看 AXI 读错误和重试波形
+
+在仓库根目录执行 `make docker-x1-wave`。首次缺少 `exaon-rv64:dev` 时会联网构建镜像。之后容器断网运行，读取当前工作树，用 Clang 18 编译 [system.S](../rv64/system.S)，再用 Verilator 运行八宽 `sys8` RV64IMAC 定向测试（`RV64_FAULT_MODE=2`）。无需 Linux 镜像。常规回归和 Linux 启动默认关闭录波。
+
+用 GTKWave 或 Surfer 打开 `build/x1/waves/quasar-sys8.vcd`。在 `TOP` 下选择 `clk`、`pc`、`araddr`、`arvalid/arready`、`rvalid/rready`、`rresp` 和 `rlast`，在 `TOP.exn_soc64.core.cpu` 下选择 `exception`、`trap`、`fault_pc`、`tval` 和 `commits`。按上升沿前的稳定值看握手和退休。第 n 拍上升沿在 `4n + 2 ns`，4 ns 仅为 RTL 仿真刻度。
+
+本次 Verilator 5.020 运行打印 `RV64 SYSTEM PASS cycles=7373 retired=654 pairs=75`。可放大 11.12–12.06 µs 查看以下事件。工具版本或程序变化后，可从地址 `0x80002600` 的读握手重新定位。
+
+| 拍号（从 0 起） | 观测 |
+|---|---|
+| 2783、2797 | 发起 8 拍 INCR 读，第二拍握手时注入 `RRESP=2`（SLVERR） |
+| 2839、2840 | 收到 RLAST，下一拍触发 Load access fault，`fault_pc=0x8000033a`、`tval=0x80002638`、`commits=0` |
+| 2952、3008、3011 | 异常处理后重新请求同一缓存行，8 拍均成功，随后重试的 Load 退休 |
+
 ### 相同整数镜像下的系统核性能
 
 `make bench-x1-system` 使用与 [P4 和 CVA6](../rv64/perf/results.csv) 相同的 20 个 RV64IMC、LP64 镜像，在 M 模式直接启动。测试 RAM 统一为 4 MiB，首拍延迟 1 拍，后续每拍 64 位。每组逐项核对哈希、CRC、退休数和 62,356,085 条提交记录。[逐项结果](p19-system.csv)保留两种裸机容量与三组新对照。表内 Embench IPC 为 19 项几何平均。
